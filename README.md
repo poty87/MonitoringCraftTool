@@ -34,9 +34,14 @@ L'installer chiede i permessi di amministratore e poi, da solo:
 1. installa l'app;
 2. scarica l'ultima versione di **LibreHardwareMonitor** (il componente open source che legge tensioni,
    temperature, ventole e consumi tramite driver) in `C:\ProgramData\MonitoringCraftTool\LibreHardwareMonitor`;
-3. se serve, installa con winget il .NET Desktop Runtime e il driver PawnIO richiesti da LibreHardwareMonitor;
+3. controlla che ci siano il .NET Desktop Runtime e il driver PawnIO richiesti da LibreHardwareMonitor e,
+   se mancano, li installa (winget oppure, per .NET, l'installer ufficiale scaricato da Microsoft);
 4. lo configura (web server locale sulla porta 8085, avvio ridotto a icona nella barra di sistema);
-5. crea un'attività pianificata che lo avvia con i permessi necessari a ogni accesso, senza richieste UAC.
+5. crea un'attività pianificata con cui l'app lo avvia con i permessi necessari, senza richieste UAC.
+
+LibreHardwareMonitor si avvia insieme all'app e si chiude quando esci. In *Impostazioni → Avvio* puoi
+attivare **Avvia con il computer**: l'app parte all'accesso ridotta a icona nella barra di sistema e la X la
+nasconde lì invece di chiuderla (per uscire: *Esci* dal menu dell'icona).
 
 Se al momento dell'installazione non c'era connessione, l'app mostra il pulsante
 **Scarica e installa LibreHardwareMonitor** nelle schede dei componenti. Il registro dell'operazione è in

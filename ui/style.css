@@ -219,3 +219,4 @@ button[disabled] { opacity: .5; cursor: default; }
 /* Riquadri piccoli: i pulsanti compaiono solo al passaggio del mouse, cosi' il nome resta leggibile. */
 .tile:not(.wide) .acts { position: absolute; top: 8px; right: 8px; opacity: 0; background: var(--surface-2); border-radius: 6px; }
 .tile:not(.wide):hover .acts, .tile:not(.wide):focus-within .acts { opacity: 1; }
+.chk { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 4px; }

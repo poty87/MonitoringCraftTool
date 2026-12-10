@@ -84,3 +84,22 @@ pub fn install(script: &Path) -> Result<(), String> {
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
+
+/// Chiude LHM (modalita' Stop dello script) e aspetta al massimo qualche secondo:
+/// si usa quando l'app esce, cosi' LHM non resta acceso da solo.
+pub fn stop(script: &Path) {
+    if !cfg!(target_os = "windows") {
+        return;
+    }
+    let child = hidden(Command::new("powershell.exe").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(script).args(["-Mode", "Stop"]))
+        .spawn();
+    if let Ok(mut c) = child {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(8) {
+            if let Ok(Some(_)) = c.try_wait() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}

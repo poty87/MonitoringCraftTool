@@ -710,7 +710,15 @@ function renderUpdateBox() {
 }
 
 function renderSettings() {
-  view.innerHTML = `<section class="card"><div class="card-head"><h2>Aggiornamenti</h2></div><div id="upd-box"></div></section>
+  view.innerHTML = `<section class="card"><div class="card-head"><h2>Avvio</h2></div>
+      <label class="chk"><input type="checkbox" id="autostart"> Avvia con il computer</label>
+      <p class="help">Se attivo, MonitoringCraftTool parte all'accesso a Windows ridotto a icona nella barra di sistema
+        (vicino all'orologio) e chiudendo la finestra resta lì: per uscire usa <b>Esci</b> dal menu dell'icona.
+        Se disattivo, non parte da solo e si chiude con la X.
+        In entrambi i casi LibreHardwareMonitor si avvia insieme al programma e si chiude quando esci.</p>
+      <div class="err" id="as-msg"></div>
+    </section>
+    <section class="card"><div class="card-head"><h2>Aggiornamenti</h2></div><div id="upd-box"></div></section>
     <section class="card"><div class="card-head"><h2>Backup della dashboard</h2></div>
       <p class="help">Dashboard, sensori scelti, impostazioni della registrazione e tema vengono salvati su file a ogni modifica.
         Ogni 10 minuti, se qualcosa è cambiato, l'app tiene anche una copia di backup (le ultime 30).
@@ -726,6 +734,13 @@ function renderSettings() {
     </section>`;
   renderUpdateBox();
   loadBackups();
+  const as = $("autostart");
+  api.invoke("autostart_get").then((v) => (as.checked = v)).catch(() => (as.disabled = true));
+  as.addEventListener("change", async () => {
+    $("as-msg").textContent = "";
+    try { as.checked = await api.invoke("autostart_set", { enabled: as.checked }); }
+    catch (e) { as.checked = !as.checked; $("as-msg").textContent = String(e); }
+  });
   const msg = (t, ok) => { const m = $("bk-msg"); m.style.color = ok ? "var(--good)" : "var(--critical)"; m.textContent = t; };
   $("bk-now").addEventListener("click", async () => {
     try { await saveSettings(); await api.invoke("backup_now"); msg("Backup creato.", true); loadBackups(); } catch (e) { msg(String(e)); }

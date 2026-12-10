@@ -107,7 +107,7 @@
 
   const catalog = { rev: 1, hardware: hw, sensors };
   const minmax = new Map();
-  let interval = 1000, timer = null, tickFn = null, log = null;
+  let interval = 1000, timer = null, tickFn = null, log = null, autostart = false;
   const sample = () => {
     const t = Date.now();
     const values = gen.map((g) => g(t));
@@ -171,6 +171,8 @@
         case "backup_now": return;
         case "settings_export": return "C:\\Users\\poty\\Documents\\MonitoringCraftTool\\Backup\\MonitoringCraftTool_dashboard_demo.json";
         case "app_version": return "0.5.0";
+        case "autostart_get": return autostart;
+        case "autostart_set": autostart = a.enabled; return autostart;
         case "check_update": return { current: "0.5.0", available: true, version: "0.5.1", notes: "Esempio di note di rilascio.", date: null };
         case "install_update": throw "Non disponibile nella modalità dimostrativa";
       }
