@@ -2,7 +2,7 @@
 
 use crate::{kind, Collect, ProcStats, SystemInfo};
 use std::time::Instant;
-use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
+use sysinfo::{Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
@@ -135,7 +135,16 @@ impl SysSource {
     /// Aggiorna l'elenco processi (operazione costosa: chiamata ogni 2 s).
     pub fn refresh_processes(&mut self) -> Vec<ProcStats> {
         let Some(s) = self.sys.as_mut() else { return vec![] };
-        s.refresh_processes(ProcessesToUpdate::All, true);
+        // la riga di comando serve a trovare la porta dei server llama.cpp
+        s.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_memory()
+                .with_cpu()
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_cmd(UpdateKind::OnlyIfNotSet),
+        );
         let ncpu = s.cpus().len().max(1) as f32;
         let mut v: Vec<ProcStats> = s
             .processes()
@@ -170,5 +179,68 @@ impl SysSource {
             }
         }
         (cpu, mem, names)
+    }
+
+    /// CPU (% del totale) e RAM di un processo.
+    pub fn process_stats(&self, pid: u32) -> (f32, u64) {
+        let Some(s) = self.sys.as_ref() else { return (0.0, 0) };
+        let ncpu = s.cpus().len().max(1) as f32;
+        s.process(sysinfo::Pid::from_u32(pid)).map(|p| (p.cpu_usage() / ncpu, p.memory())).unwrap_or((0.0, 0))
+    }
+
+    /// Server llama.cpp in esecuzione: (pid, nome processo, host, porta) letti dalla riga di comando.
+    pub fn llama_servers(&self) -> Vec<(u32, String, String, u16)> {
+        let Some(s) = self.sys.as_ref() else { return vec![] };
+        let mut out = Vec::new();
+        for (pid, p) in s.processes() {
+            let name = p.name().to_string_lossy().to_lowercase();
+            if !(name.contains("llama-server") || name.contains("llama_server")) {
+                continue;
+            }
+            let args: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            let (host, port) = parse_server_args(&args);
+            out.push((pid.as_u32(), p.name().to_string_lossy().into_owned(), host, port));
+        }
+        out.sort_by_key(|x| x.3);
+        out.dedup_by_key(|x| x.3);
+        out
+    }
+}
+
+/// Estrae --host e --port dagli argomenti di llama-server (predefiniti 127.0.0.1:8080).
+pub fn parse_server_args(args: &[String]) -> (String, u16) {
+    let mut host = "127.0.0.1".to_string();
+    let mut port = 8080u16;
+    for (i, a) in args.iter().enumerate() {
+        let (key, inline) = match a.split_once('=') {
+            Some((k, v)) => (k, Some(v.to_string())),
+            None => (a.as_str(), None),
+        };
+        let val = || inline.clone().or_else(|| args.get(i + 1).cloned());
+        match key {
+            "--port" => {
+                if let Some(p) = val().and_then(|v| v.parse().ok()) {
+                    port = p;
+                }
+            }
+            "--host" => {
+                if let Some(h) = val() {
+                    host = if h == "0.0.0.0" || h == "::" { "127.0.0.1".into() } else { h };
+                }
+            }
+            _ => {}
+        }
+    }
+    (host, port)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn server_args() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::parse_server_args(&a(&["llama-server", "-m", "x.gguf", "--port", "8001"])), ("127.0.0.1".into(), 8001));
+        assert_eq!(super::parse_server_args(&a(&["llama-server", "--host=0.0.0.0", "--port=9000"])), ("127.0.0.1".into(), 9000));
+        assert_eq!(super::parse_server_args(&a(&["llama-server"])), ("127.0.0.1".into(), 8080));
     }
 }

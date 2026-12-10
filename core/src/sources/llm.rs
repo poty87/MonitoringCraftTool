@@ -19,6 +19,35 @@ pub struct LlmModel {
     pub expires: Option<String>,
 }
 
+/// Statistiche dell'ultima richiesta (o di quella in corso) di un server llama.cpp.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct LlmRequest {
+    /// true mentre il modello sta elaborando
+    pub processing: bool,
+    /// token occupati nel contesto dall'ultima richiesta (prompt + generati)
+    pub context_used: Option<u64>,
+    pub context_max: Option<u64>,
+    pub prompt_tokens: Option<u64>,
+    pub prompt_tps: Option<f64>,
+    pub gen_tokens: Option<u64>,
+    pub gen_tps: Option<f64>,
+    /// "metrics" se letti da /metrics (completi), "slots" se stimati da /slots
+    pub source: String,
+}
+
+/// Contatori di llama.cpp tra un'interrogazione e l'altra.
+#[derive(Default, Clone)]
+struct LlamaState {
+    prompt_tokens: f64,
+    prompt_secs: f64,
+    gen_tokens: f64,
+    gen_secs: f64,
+    task: Option<i64>,
+    decoded: u64,
+    at: Option<std::time::Instant>,
+    last: LlmRequest,
+}
+
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct LlmRuntime {
     pub name: String,
@@ -28,6 +57,7 @@ pub struct LlmRuntime {
     pub models: Vec<LlmModel>,
     /// Metriche numeriche aggiuntive (es. token/s di llama.cpp)
     pub metrics: Vec<(String, f64, String)>,
+    pub request: Option<LlmRequest>,
     pub proc_cpu: f32,
     pub proc_mem: u64,
     pub processes: Vec<String>,
@@ -54,6 +84,7 @@ pub struct LlmSource {
     pub ollama_url: String,
     pub lmstudio_url: String,
     pub llamacpp_url: String,
+    llama: std::collections::HashMap<u16, LlamaState>,
 }
 
 impl Default for LlmSource {
@@ -69,6 +100,7 @@ impl LlmSource {
             ollama_url: "http://127.0.0.1:11434".into(),
             lmstudio_url: "http://127.0.0.1:1234".into(),
             llamacpp_url: "http://127.0.0.1:8080".into(),
+            llama: Default::default(),
         }
     }
 
@@ -79,14 +111,39 @@ impl LlmSource {
         serde_json::from_str(&self.get(url)?).ok()
     }
 
-    pub fn poll(&self, sys: &SysSource) -> LlmStatus {
-        let mut runtimes = vec![self.ollama(), self.lmstudio(), self.llamacpp()];
-        let pats: [&[&str]; 3] = [&["ollama"], &["lm studio", "lmstudio", "lms.exe", "llmworker"], &["llama-server", "llama-cli", "llama-run"]];
+    pub fn poll(&mut self, sys: &SysSource) -> LlmStatus {
+        let mut runtimes = vec![self.ollama(), self.lmstudio()];
+        let pats: [&[&str]; 2] = [&["ollama"], &["lm studio", "lmstudio", "lms.exe", "llmworker"]];
         for (r, p) in runtimes.iter_mut().zip(pats) {
             let (cpu, mem, names) = sys.processes_matching(p);
             r.proc_cpu = cpu;
             r.proc_mem = mem;
             r.processes = names;
+        }
+        // llama.cpp: tutti i llama-server in esecuzione (anche quelli avviati da
+        // Unsloth Studio, Hermes, ecc.), piu' la porta predefinita 8080.
+        let mut servers = sys.llama_servers();
+        if !servers.iter().any(|s| s.3 == 8080) {
+            servers.push((0, String::new(), "127.0.0.1".into(), 8080));
+        }
+        let mut seen = Vec::new();
+        for (pid, pname, host, port) in servers {
+            let mut r = self.llamacpp(&host, port);
+            if !r.online && pid == 0 {
+                continue;
+            }
+            if pid != 0 {
+                let (cpu, mem) = sys.process_stats(pid);
+                r.proc_cpu = cpu;
+                r.proc_mem = mem;
+                r.processes = vec![format!("{pname} (PID {pid})")];
+            }
+            seen.push(port);
+            runtimes.push(r);
+        }
+        self.llama.retain(|p, _| seen.contains(p));
+        if !runtimes.iter().any(|r| r.name.starts_with("llama.cpp")) {
+            runtimes.push(LlmRuntime { name: "llama.cpp".into(), endpoint: self.llamacpp_url.clone(), ..Default::default() });
         }
         LlmStatus { runtimes }
     }
@@ -136,9 +193,9 @@ impl LlmSource {
         r
     }
 
-    fn llamacpp(&self) -> LlmRuntime {
-        let base = &self.llamacpp_url;
-        let mut r = LlmRuntime { name: "llama.cpp".into(), endpoint: base.clone(), ..Default::default() };
+    fn llamacpp(&mut self, host: &str, port: u16) -> LlmRuntime {
+        let base = format!("http://{host}:{port}");
+        let mut r = LlmRuntime { name: format!("llama.cpp :{port}"), endpoint: base.clone(), ..Default::default() };
         let Some(props) = self.get_json(&format!("{base}/props")) else { return r };
         // /props esiste anche in altri server: controlliamo che sia llama.cpp
         if props.get("default_generation_settings").is_none() && props.get("model_path").is_none() {
@@ -147,16 +204,83 @@ impl LlmSource {
         r.online = true;
         let path = props["model_path"].as_str().or(props["default_generation_settings"]["model"].as_str()).unwrap_or("modello");
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
-        r.models.push(LlmModel {
-            name,
-            context: props["default_generation_settings"]["n_ctx"].as_u64().or(props["n_ctx"].as_u64()),
-            ..Default::default()
-        });
-        // /metrics e' disponibile se il server e' avviato con --metrics
-        if let Some(text) = self.get(&format!("{base}/metrics")) {
-            r.metrics = parse_llamacpp_metrics(&text);
+        let n_ctx = props["default_generation_settings"]["n_ctx"].as_u64().or(props["n_ctx"].as_u64());
+        r.models.push(LlmModel { name, context: n_ctx, ..Default::default() });
+
+        let slots = self.get_json(&format!("{base}/slots"));
+        let metrics_text = self.get(&format!("{base}/metrics")).filter(|t| t.contains("llamacpp:"));
+        if let Some(text) = &metrics_text {
+            r.metrics = parse_llamacpp_metrics(text);
         }
+        r.request = Some(self.llama_request(port, n_ctx, slots.as_ref(), metrics_text.as_deref()));
         r
+    }
+
+    /// Calcola token e velocita' dell'ultima richiesta confrontando i contatori
+    /// cumulativi di /metrics (se attivo) o l'avanzamento degli slot.
+    fn llama_request(&mut self, port: u16, n_ctx: Option<u64>, slots: Option<&Value>, metrics: Option<&str>) -> LlmRequest {
+        let now = std::time::Instant::now();
+        let st = self.llama.entry(port).or_default();
+        let slot = slots.and_then(|v| v.as_array()).and_then(|a| {
+            a.iter().find(|s| s["is_processing"].as_bool() == Some(true)).or_else(|| a.first())
+        });
+        let processing = slot.and_then(|s| s["is_processing"].as_bool()).unwrap_or(false);
+        let task = slot.and_then(|s| s["id_task"].as_i64());
+        let decoded = slot.and_then(|s| s["next_token"]["n_decoded"].as_u64()).unwrap_or(0);
+        let ctx_max = slot.and_then(|s| s["n_ctx"].as_u64()).or(n_ctx);
+        let mut req = st.last.clone();
+        req.processing = processing;
+        req.context_max = ctx_max;
+
+        if let Some(text) = metrics {
+            let get = |k: &str| metric_value(text, k);
+            let (pt, ps, gt, gs) = (
+                get("llamacpp:prompt_tokens_total").unwrap_or(0.0),
+                get("llamacpp:prompt_seconds_total").unwrap_or(0.0),
+                get("llamacpp:tokens_predicted_total").unwrap_or(0.0),
+                get("llamacpp:tokens_predicted_seconds_total").unwrap_or(0.0),
+            );
+            let first = st.at.is_none();
+            if !first && pt > st.prompt_tokens {
+                // nuovo prompt elaborato: inizia una nuova richiesta
+                let dt = pt - st.prompt_tokens;
+                req.prompt_tokens = Some(dt as u64);
+                req.prompt_tps = (ps > st.prompt_secs).then(|| dt / (ps - st.prompt_secs));
+                req.gen_tokens = Some(0);
+                req.gen_tps = None;
+            }
+            if !first && gt > st.gen_tokens {
+                let dg = gt - st.gen_tokens;
+                req.gen_tokens = Some(req.gen_tokens.unwrap_or(0) + dg as u64);
+                if gs > st.gen_secs {
+                    req.gen_tps = Some(dg / (gs - st.gen_secs));
+                }
+            }
+            (st.prompt_tokens, st.prompt_secs, st.gen_tokens, st.gen_secs) = (pt, ps, gt, gs);
+            req.source = "metrics".into();
+        } else {
+            // Senza --metrics: stima della generazione dall'avanzamento dello slot.
+            if processing {
+                if task != st.task {
+                    req = LlmRequest { processing, context_max: ctx_max, gen_tokens: Some(decoded), ..Default::default() };
+                } else if let Some(at) = st.at {
+                    let dt = now.duration_since(at).as_secs_f64();
+                    if decoded > st.decoded && dt > 0.0 {
+                        req.gen_tps = Some((decoded - st.decoded) as f64 / dt);
+                    }
+                    req.gen_tokens = Some(decoded);
+                }
+            }
+            req.source = "slots".into();
+        }
+        if let (Some(p), g) = (req.prompt_tokens, req.gen_tokens.unwrap_or(0)) {
+            req.context_used = Some(p + g);
+        }
+        st.task = task;
+        st.decoded = decoded;
+        st.at = Some(now);
+        st.last = req.clone();
+        req
     }
 
     /// Trasforma lo stato LLM in sensori, cosi' si possono mettere in dashboard e registrare.
@@ -182,11 +306,47 @@ impl LlmSource {
                     c.add(&hw, "Factor", &format!("{} contesto", m.name), "token", ctx as f64);
                 }
             }
+            if let Some(q) = &r.request {
+                c.add(&hw, "Factor", "In elaborazione", "", if q.processing { 1.0 } else { 0.0 });
+                if let Some(v) = q.context_used {
+                    c.add(&hw, "Factor", "Contesto usato", "token", v as f64);
+                    if let Some(m) = q.context_max.filter(|m| *m > 0) {
+                        c.add(&hw, "Load", "Contesto usato", "%", v as f64 * 100.0 / m as f64);
+                    }
+                }
+                if let Some(v) = q.prompt_tokens {
+                    c.add(&hw, "Factor", "Token del prompt", "token", v as f64);
+                }
+                if let Some(v) = q.prompt_tps {
+                    c.add(&hw, "Factor", "Lettura prompt", "token/s", v);
+                }
+                if let Some(v) = q.gen_tokens {
+                    c.add(&hw, "Factor", "Token generati", "token", v as f64);
+                }
+                if let Some(v) = q.gen_tps {
+                    c.add(&hw, "Factor", "Velocita' generazione", "token/s", v);
+                }
+            }
             for (n, v, u) in &r.metrics {
                 c.add(&hw, "Factor", n, u, *v);
             }
         }
     }
+}
+
+/// Valore di una metrica Prometheus (somma delle righe con quel nome).
+pub fn metric_value(text: &str, key: &str) -> Option<f64> {
+    let mut found = None;
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let mut it = line.split_whitespace();
+        let (Some(k), Some(v)) = (it.next(), it.next()) else { continue };
+        if k.split('{').next() == Some(key) {
+            if let Ok(v) = v.parse::<f64>() {
+                found = Some(found.unwrap_or(0.0) + v);
+            }
+        }
+    }
+    found
 }
 
 pub fn parse_llamacpp_metrics(text: &str) -> Vec<(String, f64, String)> {

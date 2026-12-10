@@ -358,30 +358,49 @@ function updateLlm() {
   const box = $("llm-runtimes");
   if (!box || !last) return;
   const rts = last.llm.runtimes;
-  const sig = JSON.stringify(rts.map((r) => [r.online, r.models.map((m) => [m.name, m.vram, m.context])]));
+  const sig = JSON.stringify(rts.map((r) => [r.online, r.models.map((m) => [m.name, m.vram, m.context]), r.request]));
   if (sig === llmSig) return;
   llmSig = sig;
   const online = rts.filter((r) => r.online);
+  const ep = (n) => esc(rts.find((r) => r.name.startsWith(n))?.endpoint ?? "");
   if (!online.length) {
     box.innerHTML = `<div class="card help"><b>Nessun runtime LLM rilevato.</b> L'app controlla ogni 2 secondi:<br>
-      · <b>Ollama</b> su <code>${esc(rts[0]?.endpoint)}</code> (basta che Ollama sia aperto)<br>
-      · <b>LM Studio</b> su <code>${esc(rts[1]?.endpoint)}</code> (scheda Developer → avvia il server)<br>
-      · <b>llama.cpp</b> (<code>llama-server</code>) su <code>${esc(rts[2]?.endpoint)}</code>; avvialo con <code>--metrics</code> per vedere token/s e cache.</div>`;
+      · <b>llama.cpp</b>: trova da sola ogni <code>llama-server</code> in esecuzione e la sua porta, compresi quelli avviati da Unsloth Studio e da altri programmi.
+        Avvialo con <code>--metrics</code> per avere anche token del prompt e velocità di lettura.<br>
+      · <b>Ollama</b> su <code>${ep("Ollama")}</code> (basta che Ollama sia aperto)<br>
+      · <b>LM Studio</b> su <code>${ep("LM Studio")}</code> (scheda Developer → avvia il server)</div>`;
     return;
   }
   const GB = 1024 ** 3;
   box.innerHTML = online.map((r) => `<section class="card"><div class="card-head"><h2>${esc(r.name)}</h2>
-      <span class="src">${esc(r.endpoint)}${r.version ? " · versione " + esc(r.version) : ""}${r.processes.length ? " · processi: " + esc(r.processes.join(", ")) : ""}</span></div>
+      <span class="src">${esc(r.endpoint)}${r.version ? " · versione " + esc(r.version) : ""}${r.processes.length ? " · " + esc(r.processes.join(", ")) : ""}</span></div>
+      ${r.request ? requestBlock(r.request) : ""}
       ${r.models.length ? `<div class="models">${r.models.map((m) => `<div class="model"><div class="mname">${esc(m.name)}</div><div class="kv">
         ${m.params ? `<span>Parametri</span><b>${esc(m.params)}</b>` : ""}
         ${m.quant ? `<span>Quantizzazione</span><b>${esc(m.quant)}</b>` : ""}
         ${m.family ? `<span>Architettura</span><b>${esc(m.family)}</b>` : ""}
         ${m.size != null ? `<span>Dimensione</span><b>${esc(fmtS(m.size / GB, "GB"))}</b>` : ""}
         ${m.vram != null ? `<span>In VRAM</span><b>${esc(fmtS(m.vram / GB, "GB"))}${m.size ? ` (${nf((m.vram / m.size) * 100, 0)}%)` : ""}</b>` : ""}
-        ${m.context != null ? `<span>Contesto</span><b>${esc(fmtS(m.context, "token"))}</b>` : ""}
+        ${m.context != null ? `<span>Contesto massimo</span><b>${esc(fmtS(m.context, "token"))}</b>` : ""}
         ${m.expires ? `<span>Scarica alle</span><b>${esc(new Date(m.expires).toLocaleTimeString("it-IT"))}</b>` : ""}
       </div></div>`).join("")}</div>` : `<p class="help">Nessun modello caricato in questo momento.</p>`}
     </section>`).join("");
+}
+
+/** Contesto, prompt e generazione dell'ultima richiesta (llama.cpp). */
+function requestBlock(q) {
+  const tok = (v) => (v == null ? "–" : nf(v, 0));
+  const tps = (v) => (v == null ? "–" : nf(v, 1));
+  const pct = q.context_used != null && q.context_max ? (q.context_used / q.context_max) * 100 : null;
+  return `<div class="req">
+    <div class="req-row"><span class="req-l">Contesto</span>
+      <div class="bar"><span style="width:${pct == null ? 0 : Math.max(pct, 0.5).toFixed(2)}%"></span></div>
+      <b>${tok(q.context_used)} / ${tok(q.context_max)} token${pct == null ? "" : ` (${nf(pct, 0)}%)`}</b></div>
+    <div class="req-row"><span class="req-l">Prompt</span><b>${tok(q.prompt_tokens)} token · letti a ${tps(q.prompt_tps)} tok/s</b></div>
+    <div class="req-row"><span class="req-l">Scritti</span><b>${tok(q.gen_tokens)} token · media ${tps(q.gen_tps)} tok/s</b>
+      ${q.processing ? '<span class="live">in corso</span>' : ""}</div>
+    ${q.source === "slots" ? `<p class="help">Token del prompt e velocità di lettura sono disponibili se <code>llama-server</code> viene avviato con <code>--metrics</code>.</p>` : ""}
+  </div>`;
 }
 
 // ----- dashboard
