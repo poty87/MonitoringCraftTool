@@ -1,0 +1,174 @@
+// Backend dimostrativo: usato SOLO quando ui/index.html viene aperto in un browser
+// normale (senza Tauri), per vedere e modificare la grafica senza ricompilare.
+// Nell'app vera questo file non fa nulla.
+(function () {
+  if (window.__TAURI__) return;
+
+  const hw = [], sensors = [], gen = [];
+  let H = null;
+  const addHw = (id, name, kind, source) => { H = id; hw.push({ id, name, kind, source }); };
+  // f(t) = base + amp * onda + rumore, deterministica nel tempo
+  const add = (category, name, unit, base, amp = 0, period = 60, noise = 0) => {
+    const id = `${H}/${category}/${name}`.toLowerCase().replace(/[^a-z0-9/]+/g, "_");
+    const ph = sensors.length * 1.7;
+    sensors.push({ id, hw: H, category, name, unit });
+    gen.push((t) => {
+      const s = t / 1000;
+      const n = noise ? (Math.sin(s * 12.9898 + ph) * 43758.5453 % 1) * noise : 0;
+      return Math.max(0, base + amp * Math.sin((s / period) * 2 * Math.PI + ph) + n);
+    });
+  };
+
+  addHw("lhm:/amdcpu/0", "AMD Ryzen 7 7800X3D", "cpu", "LibreHardwareMonitor");
+  add("Voltage", "Core (SVI3 TFN)", "V", 1.12, 0.06, 23, 0.01);
+  add("Voltage", "SoC (SVI3 TFN)", "V", 1.05, 0.004, 40);
+  for (let i = 1; i <= 8; i++) add("Voltage", `Core #${i} VID`, "V", 1.15, 0.07, 17 + i, 0.01);
+  add("Clock", "Bus Speed", "MHz", 100);
+  for (let i = 1; i <= 8; i++) add("Clock", `Core #${i}`, "MHz", 4600, 400, 13 + i, 60);
+  add("Temperature", "Core (Tctl/Tdie)", "°C", 66, 14, 45, 1.5);
+  add("Temperature", "CCD1 (Tdie)", "°C", 63, 13, 45, 1.5);
+  add("Temperature", "Package", "°C", 67, 14, 45, 1.2);
+  add("Load", "CPU Total", "%", 38, 28, 30, 6);
+  add("Load", "CPU Core Max", "%", 62, 30, 20, 8);
+  for (let i = 1; i <= 8; i++) add("Load", `CPU Core #${i}`, "%", 35, 30, 9 + i, 10);
+  add("Power", "Package", "W", 68, 35, 30, 3);
+  add("Power", "SoC", "W", 18, 2, 50, 0.5);
+  add("Current", "Core (SVI3 TFN)", "A", 42, 20, 30, 2);
+
+  addHw("nvml/0", "NVIDIA GeForce RTX 4080 SUPER", "gpu", "Driver NVIDIA");
+  add("Temperature", "GPU Core", "°C", 61, 12, 70, 1);
+  add("Temperature", "GPU Hot Spot", "°C", 72, 13, 70, 1);
+  add("Load", "GPU Core", "%", 55, 40, 50, 8);
+  add("Load", "GPU Memory Controller", "%", 30, 20, 50, 5);
+  add("Load", "GPU Video Encode", "%", 0);
+  add("Load", "GPU Memory", "%", 74, 3, 300);
+  add("Clock", "GPU Core", "MHz", 2550, 150, 50, 30);
+  add("Clock", "GPU Memory", "MHz", 11500);
+  add("Power", "GPU Package", "W", 190, 110, 50, 10);
+  add("Power", "Limite di potenza", "W", 320);
+  add("Voltage", "GPU Core", "V", 0.98, 0.06, 50, 0.01);
+  add("Fan", "GPU Fan 1", "RPM", 1450, 350, 70, 20);
+  add("Control", "GPU Fan 1", "%", 48, 12, 70);
+  add("SmallData", "GPU Memory Used", "MB", 12100, 400, 300, 30);
+  add("SmallData", "GPU Memory Total", "MB", 16376);
+  add("Throughput", "GPU PCIe Rx", "B/s", 40e6, 35e6, 20, 5e6);
+
+  addHw("lhm:/lpc/nct6799d/0", "Nuvoton NCT6799D (ASUS ROG STRIX B650E-F)", "motherboard", "LibreHardwareMonitor");
+  [["Vcore", 1.12, 0.05], ["+5V", 5.04, 0.01], ["AVSB", 3.36, 0.005], ["3VCC", 3.34, 0.005], ["+3.3V", 3.31, 0.005],
+   ["+12V", 12.1, 0.02], ["DRAM", 1.35, 0.002], ["VBAT", 3.15, 0], ["VTT", 1.1, 0.003]].forEach(([n, b, a]) => add("Voltage", n, "V", b, a, 29, a / 3));
+  add("Temperature", "Motherboard", "°C", 38, 2, 200, 0.3);
+  add("Temperature", "CPU socket", "°C", 52, 8, 60, 0.5);
+  add("Temperature", "VRM", "°C", 55, 8, 80, 0.5);
+  add("Temperature", "Chipset", "°C", 58, 1, 300, 0.3);
+  add("Fan", "CPU Fan", "RPM", 1100, 350, 45, 15);
+  add("Fan", "AIO Pump", "RPM", 2650, 40, 90, 10);
+  for (let i = 1; i <= 3; i++) add("Fan", `Chassis Fan #${i}`, "RPM", 850, 150, 60 + i * 5, 10);
+  add("Control", "CPU Fan", "%", 52, 18, 45);
+
+  addHw("lhm:/ram", "Memoria generica", "memory", "LibreHardwareMonitor");
+  add("Load", "Memory", "%", 58, 6, 240, 0.4);
+  add("Data", "Memory Used", "GB", 18.6, 2, 240, 0.1);
+  add("Data", "Memory Available", "GB", 13.4, 2, 240, 0.1);
+  add("Load", "Virtual Memory", "%", 44, 4, 240);
+  addHw("lhm:/memory/dimm/0", "G.Skill F5-6000J3038F16G (DIMM 1)", "memory", "LibreHardwareMonitor");
+  add("Temperature", "Temperature", "°C", 44, 3, 200, 0.2);
+  add("Voltage", "VDD", "V", 1.35);
+
+  addHw("lhm:/nvme/0", "Samsung SSD 990 PRO 2TB", "storage", "LibreHardwareMonitor");
+  add("Temperature", "Composite Temperature", "°C", 44, 4, 120, 0.4);
+  add("Temperature", "Temperature #2", "°C", 51, 5, 120, 0.4);
+  add("Load", "Used Space", "%", 61.3);
+  add("Level", "Percentage Used", "%", 3);
+  add("Level", "Available Spare", "%", 100);
+  add("Data", "Data Read", "GB", 38211);
+  add("Data", "Data Written", "GB", 29870);
+  add("Throughput", "Read Rate", "B/s", 30e6, 28e6, 15, 4e6);
+  add("Throughput", "Write Rate", "B/s", 6e6, 6e6, 11, 1e6);
+  addHw("sys/volumes", "Volumi (unità C:, D:, ...)", "storage", "Windows");
+  add("Load", "C:\\ spazio usato", "%", 61.3);
+  add("Data", "C:\\ spazio libero", "GB", 721);
+  add("Load", "P:\\ spazio usato", "%", 22.4);
+  add("Data", "P:\\ spazio libero", "GB", 1450);
+
+  addHw("sys/net/ethernet", "Ethernet", "network", "Windows");
+  add("Throughput", "Download", "B/s", 3e6, 3e6, 25, 4e5);
+  add("Throughput", "Upload", "B/s", 3e5, 3e5, 19, 5e4);
+  add("Data", "Dati ricevuti", "GB", 48.2);
+  add("Data", "Dati inviati", "GB", 6.1);
+
+  addHw("llm/ollama", "Ollama", "llm", "Ollama");
+  add("Load", "Processo CPU", "%", 4, 3, 20, 1);
+  add("Data", "Processo RAM", "GB", 1.6);
+  add("Factor", "Modelli caricati", "", 1);
+  add("Data", "qwen3:14b VRAM", "GB", 10.2);
+  add("Data", "qwen3:14b in RAM di sistema", "GB", 0);
+  add("Load", "qwen3:14b su GPU", "%", 100);
+  add("Factor", "qwen3:14b contesto", "token", 8192);
+
+  const catalog = { rev: 1, hardware: hw, sensors };
+  const minmax = new Map();
+  let interval = 1000, timer = null, tickFn = null, log = null;
+  const sample = () => {
+    const t = Date.now();
+    const values = gen.map((g) => g(t));
+    const mins = [], maxs = [];
+    values.forEach((v, i) => {
+      const m = minmax.get(i) ?? [v, v];
+      m[0] = Math.min(m[0], v); m[1] = Math.max(m[1], v);
+      minmax.set(i, m); mins.push(m[0]); maxs.push(m[1]);
+    });
+    if (log) { log.rows++; log.bytes += 30 + log.columns * 7; }
+    return {
+      t, rev: 1, values, mins, maxs, uptime: 98000,
+      sources: [
+        { name: "LibreHardwareMonitor", ok: true, note: "Dati dimostrativi" },
+        { name: "Driver NVIDIA", ok: true, note: "Dati dimostrativi" },
+        { name: "Windows", ok: true, note: "Dati dimostrativi" },
+        { name: "LLM", ok: true, note: "Attivo: Ollama" },
+      ],
+      processes: [
+        { pid: 4120, name: "ollama.exe", cpu: 4.1, mem: 1.6e9 },
+        { pid: 8812, name: "chrome.exe", cpu: 2.3, mem: 1.1e9 },
+        { pid: 9932, name: "Code.exe", cpu: 1.2, mem: 9e8 },
+        { pid: 7788, name: "monitoring-craft-tool.exe", cpu: 0.3, mem: 4.5e7 },
+      ],
+      llm: { runtimes: [
+        { name: "Ollama", endpoint: "http://127.0.0.1:11434", online: true, version: "0.13.1", processes: ["ollama.exe", "ollama_llama_server.exe"], proc_cpu: 4, proc_mem: 1.6e9, metrics: [],
+          models: [{ name: "qwen3:14b", family: "qwen3", params: "14.8B", quant: "Q4_K_M", size: 10.9e9, vram: 10.9e9, context: 8192, expires: new Date(Date.now() + 240000).toISOString() }] },
+        { name: "LM Studio", endpoint: "http://127.0.0.1:1234", online: false, models: [], metrics: [], processes: [] },
+        { name: "llama.cpp", endpoint: "http://127.0.0.1:8080", online: false, models: [], metrics: [], processes: [] },
+      ] },
+      log: log ? { active: true, ...log } : { active: false, rows: 0, bytes: 0, columns: 0 },
+      log_error: null,
+    };
+  };
+
+  window.DemoBackend = {
+    async invoke(cmd, a = {}) {
+      switch (cmd) {
+        case "system_info": return { hostname: "POTY-PC (demo)", os: "Windows 11 Pro 24H2", cpu_model: "AMD Ryzen 7 7800X3D 8-Core Processor", cores_physical: 8, cores_logical: 16, ram_total: 32 * 1024 ** 3 };
+        case "catalog": return catalog;
+        case "history": {
+          const now = Date.now(), n = Math.min(a.last ?? 3600, 3600);
+          const t = Array.from({ length: n }, (_, i) => now - (n - i) * interval);
+          const series = {};
+          for (const id of a.ids) { const i = sensors.findIndex((s) => s.id === id); if (i >= 0) series[id] = t.map((tt) => gen[i](tt)); }
+          return { t, series };
+        }
+        case "set_interval": interval = a.ms; if (tickFn) { clearInterval(timer); timer = setInterval(tickFn, interval); } return;
+        case "reset_minmax": minmax.clear(); return;
+        case "start_log": log = { path: "C:\\Users\\poty\\Documents\\MonitoringCraftTool\\Registrazioni\\MCT_demo.csv", rows: 0, bytes: 200, columns: a.ids.length, started: new Date().toLocaleString("it-IT") }; return log;
+        case "stop_log": { const p = log?.path; log = null; return p; }
+        case "log_folder": return "C:\\Users\\poty\\Documents\\MonitoringCraftTool\\Registrazioni";
+        case "open_log_folder": return;
+        case "lhm_info": return { supported: false, installed: false, folder: "", log_tail: [] };
+        case "lhm_install": case "lhm_start": return;
+      }
+    },
+    async listen(ev, fn) {
+      tickFn = () => fn({ payload: sample() });
+      timer = setInterval(tickFn, interval);
+      tickFn();
+    },
+  };
+})();

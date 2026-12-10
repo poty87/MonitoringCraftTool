@@ -1,0 +1,54 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MonitoringCraftTool",
+  "version": "0.3.0",
+  "identifier": "com.monitoringcrafttool.app",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "MonitoringCraftTool",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 900,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "MonitoringCraftTool",
+    "shortDescription": "Monitoraggio completo dei parametri del PC",
+    "longDescription": "Tensioni, frequenze, temperature, carico e consumi di CPU, GPU, scheda madre, RAM e SSD, con dashboard personalizzabile, registrazione su file e monitoraggio dei modelli LLM.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "scripts/setup-lhm.ps1"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "windows/hooks.nsh",
+        "languages": [
+          "Italian",
+          "English"
+        ],
+        "displayLanguageSelector": false,
+        "startMenuFolder": "MonitoringCraftTool"
+      }
+    }
+  }
+}

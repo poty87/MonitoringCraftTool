@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MonitoringCraftTool</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="viz-root">
+  <aside class="sidebar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M2 13h4l2-5 3 9 3-11 2 7h6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>MonitoringCraft</span>
+    </div>
+    <nav id="tabs"></nav>
+    <div class="sources" id="sources"></div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <h1 id="tab-title">Dashboard</h1>
+      <div class="sysline" id="sysline"></div>
+      <button class="rec-badge" id="rec-badge" type="button" hidden>REC</button>
+      <label class="ctl">Aggiorna ogni
+        <select id="interval">
+          <option value="500">0,5 s</option>
+          <option value="1000" selected>1 s</option>
+          <option value="2000">2 s</option>
+          <option value="5000">5 s</option>
+        </select>
+      </label>
+      <button id="theme" type="button" title="Tema chiaro o scuro">Tema</button>
+    </header>
+    <main id="view"></main>
+  </div>
+
+  <div class="tooltip" id="tooltip" role="status" hidden></div>
+  <script src="demo.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,173 @@
+<#
+  MonitoringCraftTool - installazione e avvio di LibreHardwareMonitor (LHM)
+
+  -Mode Install    scarica l'ultima versione di LHM, la configura (web server sulla porta 8085,
+                   avvio ridotto a icona nella barra) e crea un'attivita' pianificata che lo avvia
+                   con privilegi elevati a ogni accesso, senza richieste UAC. Richiede amministratore.
+  -Mode Start      avvia LHM se e' installato e non e' gia' attivo.
+  -Mode Uninstall  ferma LHM, rimuove l'attivita' pianificata e la cartella.
+
+  Registro: %ProgramData%\MonitoringCraftTool\setup-lhm.log
+#>
+param([ValidateSet('Install', 'Start', 'Uninstall')][string]$Mode = 'Install')
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$Root = Join-Path $env:ProgramData 'MonitoringCraftTool'
+$Dir = Join-Path $Root 'LibreHardwareMonitor'
+$LogFile = Join-Path $Root 'setup-lhm.log'
+$TaskName = 'MonitoringCraftTool LibreHardwareMonitor'
+$WebUrl = 'http://127.0.0.1:8085/data.json'
+
+function Log([string]$m) {
+    New-Item -ItemType Directory -Force -Path $Root | Out-Null
+    $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $m"
+    Write-Host $line
+    Add-Content -Path $LogFile -Value $line -Encoding UTF8
+}
+function Test-Admin {
+    ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+function Test-Web {
+    try { Invoke-WebRequest -Uri $WebUrl -UseBasicParsing -TimeoutSec 2 | Out-Null; return $true } catch { return $false }
+}
+function Get-LhmExe {
+    if (-not (Test-Path $Dir)) { return $null }
+    Get-ChildItem -Path $Dir -Recurse -Filter 'LibreHardwareMonitor.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+}
+function Stop-Lhm {
+    Get-Process -Name 'LibreHardwareMonitor' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase) } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+# Imposta le opzioni di LHM nel suo file di configurazione (accanto all'eseguibile).
+function Set-LhmConfig([string]$exeDir) {
+    $cfg = Join-Path $exeDir 'LibreHardwareMonitor.config'
+    if (Test-Path $cfg) {
+        [xml]$xml = Get-Content -Path $cfg -Raw
+    } else {
+        [xml]$xml = '<?xml version="1.0" encoding="utf-8"?><configuration><appSettings></appSettings></configuration>'
+    }
+    $app = $xml.configuration.SelectSingleNode('appSettings')
+    if (-not $app) { $app = $xml.configuration.AppendChild($xml.CreateElement('appSettings')) }
+    $wanted = [ordered]@{
+        'runWebServerMenuItem' = 'true'   # Remote Web Server attivo
+        'listenerPort'         = '8085'
+        'startMinMenuItem'     = 'true'   # parte ridotto a icona
+        'minTrayMenuItem'      = 'true'   # icona nella barra di sistema
+        'minCloseMenuItem'     = 'true'   # la X lo riduce invece di chiuderlo
+    }
+    foreach ($k in $wanted.Keys) {
+        $node = $app.SelectSingleNode("add[@key='$k']")
+        if (-not $node) {
+            $node = $xml.CreateElement('add')
+            $node.SetAttribute('key', $k)
+            [void]$app.AppendChild($node)
+        }
+        $node.SetAttribute('value', $wanted[$k])
+    }
+    $xml.Save($cfg)
+    Log "Configurazione scritta: $cfg"
+}
+
+# Le versioni .NET 8/10 di LHM richiedono il Desktop Runtime corrispondente.
+function Ensure-DotNet([string]$assetName) {
+    if ($assetName -notmatch 'NET\.?(\d+)') { return }
+    $v = $Matches[1]
+    $have = $false
+    try { $have = [bool]((& dotnet --list-runtimes 2>$null) -match "Microsoft\.WindowsDesktop\.App $v\.") } catch { }
+    if ($have) { Log ".NET Desktop Runtime $v gia' presente"; return }
+    Log "Installo .NET Desktop Runtime $v con winget..."
+    try {
+        & winget install --id "Microsoft.DotNet.DesktopRuntime.$v" -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
+        Log "winget terminato con codice $LASTEXITCODE"
+    } catch { Log "winget non disponibile: $($_.Exception.Message). Installa a mano il .NET Desktop Runtime $v." }
+}
+
+# Driver PawnIO usato dalle versioni recenti di LHM per leggere i sensori (se non c'e', LHM lo chiede).
+function Ensure-PawnIO {
+    if (Get-Service -Name 'PawnIO' -ErrorAction SilentlyContinue) { Log 'Driver PawnIO gia'' presente'; return }
+    Log 'Installo il driver PawnIO con winget...'
+    try {
+        & winget install --id 'namazso.PawnIO' -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
+        Log "winget terminato con codice $LASTEXITCODE"
+    } catch { Log "PawnIO non installato da qui: LHM lo proporra' al primo avvio." }
+}
+
+function Register-LhmTask([string]$exePath) {
+    $action = New-ScheduledTaskAction -Execute $exePath -WorkingDirectory (Split-Path $exePath)
+    $trigger = New-ScheduledTaskTrigger -AtLogOn
+    $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest   # gruppo Users
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Log "Attivita' pianificata creata: $TaskName"
+}
+
+function Start-Lhm {
+    if (Test-Web) { Log 'LHM e'' gia'' attivo'; return $true }
+    $exe = Get-LhmExe
+    if (-not $exe) { Log 'LHM non e'' installato'; return $false }
+    try { Start-ScheduledTask -TaskName $TaskName; Log 'Avviato tramite attivita'' pianificata' }
+    catch {
+        Log "Attivita' non avviabile ($($_.Exception.Message)), avvio diretto"
+        Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -Verb RunAs
+    }
+    for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Seconds 1; if (Test-Web) { Log 'Web server di LHM raggiungibile'; return $true } }
+    Log 'Web server di LHM non ancora raggiungibile: in LHM controlla Options > Remote Web Server > Run'
+    return $false
+}
+
+try {
+    switch ($Mode) {
+        'Install' {
+            if (-not (Test-Admin)) { throw 'Servono i privilegi di amministratore' }
+            Log '=== Installazione LibreHardwareMonitor ==='
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest' -Headers @{ 'User-Agent' = 'MonitoringCraftTool' }
+            $zips = @($rel.assets | Where-Object { $_.name -like '*.zip' -and $_.name -notmatch 'MonitorLib' })
+            # Preferenza: .NET Framework (gia' in Windows), poi la .NET piu' recente.
+            $asset = $zips | Where-Object { $_.name -match 'Framework|net4' } | Select-Object -First 1
+            if (-not $asset) { $asset = $zips | Sort-Object { if ($_.name -match 'NET\.?(\d+)') { [int]$Matches[1] } else { 0 } } -Descending | Select-Object -First 1 }
+            if (-not $asset) { throw "Nessun pacchetto .zip trovato nella release $($rel.tag_name)" }
+            Log "Versione $($rel.tag_name), pacchetto $($asset.name)"
+
+            $tmp = Join-Path $env:TEMP "lhm_$([guid]::NewGuid().ToString('N')).zip"
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmp -UseBasicParsing
+            Stop-Lhm
+            if (Test-Path $Dir) {
+                # conserva la configurazione esistente
+                Get-ChildItem $Dir -Recurse -Filter 'LibreHardwareMonitor.config' | Select-Object -First 1 | Copy-Item -Destination (Join-Path $Root 'lhm.config.bak') -Force
+                Remove-Item $Dir -Recurse -Force
+            }
+            Expand-Archive -Path $tmp -DestinationPath $Dir -Force
+            Remove-Item $tmp -Force
+            $exe = Get-LhmExe
+            if (-not $exe) { throw 'LibreHardwareMonitor.exe non trovato nel pacchetto' }
+            $bak = Join-Path $Root 'lhm.config.bak'
+            if (Test-Path $bak) { Copy-Item $bak (Join-Path $exe.DirectoryName 'LibreHardwareMonitor.config') -Force }
+            Get-ChildItem $Dir -Recurse | Unblock-File -ErrorAction SilentlyContinue
+            Log "Installato in $($exe.DirectoryName)"
+
+            Ensure-DotNet $asset.name
+            Ensure-PawnIO
+            Set-LhmConfig $exe.DirectoryName
+            Register-LhmTask $exe.FullName
+            [void](Start-Lhm)
+            Log '=== Fine installazione ==='
+        }
+        'Start' { if (-not (Start-Lhm)) { exit 2 } }
+        'Uninstall' {
+            Log '=== Rimozione LibreHardwareMonitor ==='
+            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+            Stop-Lhm
+            Start-Sleep -Seconds 1
+            if (Test-Path $Dir) { Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue }
+            Log 'Rimosso'
+        }
+    }
+    exit 0
+} catch {
+    Log "ERRORE: $($_.Exception.Message)"
+    exit 1
+}

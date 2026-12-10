@@ -1,0 +1,80 @@
+# MonitoringCraftTool
+
+App desktop per Windows che riunisce in un unico programma, leggero e ordinato,
+tutto ciò che oggi richiede Gestione attività, MSI Afterburner e HWiNFO.
+
+- **Schede per componente**: CPU, GPU, Memoria, Scheda madre, Archiviazione, Rete, LLM.
+  In ogni scheda i sensori sono divisi per categoria: temperature, tensioni, frequenze,
+  carico, consumi, correnti, ventole, dati, velocità…, con valore attuale, minimo e massimo.
+- **Dashboard personalizzabile**: premi ☆ accanto a un sensore per aggiungerlo.
+  Ogni riquadro può mostrare il grafico (1 min, 5 min, 15 min, 1 ora) e si riordina trascinandolo.
+- **Grafici storici**: l'app tiene in memoria l'ultima ora di tutti i sensori. Il pulsante
+  con la linea accanto a un sensore apre il suo grafico direttamente nella scheda.
+- **Registrazione su file**: scheda *Registrazione* → scegli i sensori (quelli della dashboard,
+  tutti, o una selezione) e premi *Avvia*. Vedi sotto come è protetta dai crash.
+- **Scheda LLM**: modelli caricati in Ollama, LM Studio o llama.cpp, con memoria occupata in VRAM e RAM,
+  contesto, quantizzazione e consumo del processo; con llama.cpp anche token/s e cache KV.
+
+## Installazione
+
+Scarica `MonitoringCraftTool_x.y.z_x64-setup.exe` dalla pagina **Releases** del repository e avvialo.
+L'installer chiede i permessi di amministratore e poi, da solo:
+
+1. installa l'app;
+2. scarica l'ultima versione di **LibreHardwareMonitor** (il componente open source che legge tensioni,
+   temperature, ventole e consumi tramite driver) in `C:\ProgramData\MonitoringCraftTool\LibreHardwareMonitor`;
+3. se serve, installa con winget il .NET Desktop Runtime e il driver PawnIO richiesti da LibreHardwareMonitor;
+4. lo configura (web server locale sulla porta 8085, avvio ridotto a icona nella barra di sistema);
+5. crea un'attività pianificata che lo avvia con i permessi necessari a ogni accesso, senza richieste UAC.
+
+Se al momento dell'installazione non c'era connessione, l'app mostra il pulsante
+**Scarica e installa LibreHardwareMonitor** nelle schede dei componenti. Il registro dell'operazione è in
+`C:\ProgramData\MonitoringCraftTool\setup-lhm.log`. Disinstallando l'app viene rimosso anche LibreHardwareMonitor.
+
+Senza LibreHardwareMonitor l'app mostra comunque carico CPU, RAM, dischi, rete e GPU NVIDIA (dal driver).
+In basso a sinistra c'è lo stato di ogni fonte dati (pallino verde = attiva).
+
+## Compilare dai sorgenti
+
+Requisiti: [Rust](https://rustup.rs), Microsoft C++ Build Tools ("Sviluppo di applicazioni desktop con C++"), WebView2 (già in Windows 10/11).
+
+- `avvia.bat`: compila e avvia l'app (la prima volta richiede qualche minuto).
+- `crea-installer.bat`: crea l'installer in `target\release\bundle\nsis`.
+- Su GitHub, ogni tag `v*` (es. `v0.3.0`) compila l'installer e lo pubblica nelle Releases (`.github/workflows/release.yml`).
+
+## Registrazione resistente ai crash
+
+- Formato CSV con separatore `;` e virgola decimale: si apre direttamente con Excel.
+- File in `Documenti\MonitoringCraftTool\Registrazioni\MCT_data_ora.csv` (uno per sessione).
+- Ogni riga è scritta sul disco con un'unica operazione appena il campione è pronto; ogni 5 secondi il file
+  viene forzato fisicamente sul disco (fsync). In caso di blocco del PC o schermata blu si perdono al massimo
+  gli ultimi secondi e, nel caso peggiore, resta a metà solo l'ultima riga: il resto del file è leggibile.
+- Si può scrivere una riga a ogni campione oppure ogni 2, 5, 10 o 60 campioni.
+
+## Impatto sulle prestazioni
+
+- Backend in Rust, un solo thread di campionamento (1 campione al secondo, modificabile).
+- Le parti costose (elenco processi, interrogazione LLM) girano solo ogni 2 secondi.
+- L'interfaccia riceve solo i numeri; l'elenco dei sensori viene inviato solo quando cambia.
+- Si aggiornano solo la scheda visibile e i grafici visibili.
+- Storico di un'ora per tutti i sensori: pochi MB di RAM.
+
+## Struttura
+
+```
+core/          libreria Rust che raccoglie i dati
+  src/sources/   lhm.rs (LibreHardwareMonitor), sys.rs (Windows), nvml.rs (NVIDIA), llm.rs
+  src/history.rs storico in memoria · src/logger.rs registrazione CSV
+  examples/snapshot.rs   stampa tutti i sensori: cargo run -p mct-core --example snapshot
+src-tauri/     app Tauri: campiona, invia i dati all'interfaccia, gestisce la registrazione
+  scripts/setup-lhm.ps1  installa, avvia e rimuove LibreHardwareMonitor
+  windows/hooks.nsh      collega lo script all'installer NSIS
+ui/            interfaccia (index.html, style.css, app.js)
+  demo.js      dati finti: aprendo ui/index.html in un browser si vede l'interfaccia senza compilare
+```
+
+Le impostazioni dell'interfaccia (dashboard, scheda aperta, tema) restano salvate tra un avvio e l'altro.
+
+## Licenza
+
+MIT. LibreHardwareMonitor è distribuito con la propria licenza (MPL 2.0) e viene scaricato dal suo repository ufficiale.
