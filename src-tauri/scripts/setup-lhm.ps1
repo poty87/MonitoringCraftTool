@@ -2,15 +2,17 @@
   MonitoringCraftTool - installazione e avvio di LibreHardwareMonitor (LHM)
 
   -Mode Install    (se manca, o con -Force) scarica l'ultima versione di LHM, la configura (web server sulla porta 8085,
-                   avvio ridotto a icona nella barra) e crea un'attivita' pianificata che lo avvia
-                   con privilegi elevati a ogni accesso, senza richieste UAC. Richiede amministratore.
+                   avvio ridotto a icona nella barra), installa se mancano .NET Desktop Runtime e PawnIO
+                   e crea un'attivita' pianificata (senza trigger) con cui l'app lo avvia con privilegi
+                   elevati senza richieste UAC. Richiede amministratore.
   -Mode Start      avvia LHM se e' installato e non e' gia' attivo.
+  -Mode Stop       chiude LHM (lo usa l'app quando esce).
   -Mode Uninstall  ferma LHM, rimuove l'attivita' pianificata e la cartella.
 
   Registro: %ProgramData%\MonitoringCraftTool\setup-lhm.log
 #>
 param(
-    [ValidateSet('Install', 'Start', 'Uninstall')][string]$Mode = 'Install',
+    [ValidateSet('Install', 'Start', 'Stop', 'Uninstall')][string]$Mode = 'Install',
     # Con -Force riscarica LHM anche se e' gia' installato (pulsante "Reinstalla" dell'app)
     [switch]$Force
 )
@@ -109,18 +111,52 @@ function Set-LhmConfig([string]$exeDir) {
     Log "Configurazione scritta: $cfg"
 }
 
-# Le versioni .NET 8/10 di LHM richiedono il Desktop Runtime corrispondente.
-function Ensure-DotNet([string]$assetName) {
-    if ($assetName -notmatch 'NET\.?(\d+)') { return }
-    $v = $Matches[1]
-    $have = $false
-    try { $have = [bool]((& dotnet --list-runtimes 2>$null) -match "Microsoft\.WindowsDesktop\.App $v\.") } catch { }
-    if ($have) { Log ".NET Desktop Runtime $v gia' presente"; return }
-    Log "Installo .NET Desktop Runtime $v con winget..."
+# Le versioni .NET di LHM richiedono il .NET Desktop Runtime della stessa versione principale.
+# Non ci si fida di cio' che c'e' sul PC: si controlla la cartella del runtime e, se manca,
+# lo si installa (winget se c'e', altrimenti l'installer ufficiale scaricato da Microsoft).
+function Test-DesktopRuntime([string]$v) {
+    $roots = @("$env:ProgramFiles\dotnet")
     try {
-        & winget install --id "Microsoft.DotNet.DesktopRuntime.$v" -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
-        Log "winget terminato con codice $LASTEXITCODE"
-    } catch { Log "winget non disponibile: $($_.Exception.Message). Installa a mano il .NET Desktop Runtime $v." }
+        $reg = Get-ItemProperty 'HKLM:\SOFTWARE\dotnet\Setup\InstalledVersions\x64' -ErrorAction Stop
+        if ($reg.InstallLocation) { $roots += $reg.InstallLocation.TrimEnd('\') }
+    } catch { }
+    foreach ($r in $roots | Select-Object -Unique) {
+        $fx = Join-Path $r 'shared\Microsoft.WindowsDesktop.App'
+        $hostfxr = Join-Path $r 'host\fxr'
+        if ((Test-Path $hostfxr) -and @(Get-ChildItem $fx -Directory -Filter "$v.*" -ErrorAction SilentlyContinue).Count) { return $true }
+    }
+    return $false
+}
+
+# Versione principale di .NET richiesta da LHM, letta dal suo runtimeconfig.json (vuota = .NET Framework).
+function Get-LhmDotNetVersion([string]$exeDir) {
+    $rc = Join-Path $exeDir 'LibreHardwareMonitor.runtimeconfig.json'
+    if (-not (Test-Path $rc)) { return '' }
+    $j = Get-Content $rc -Raw | ConvertFrom-Json
+    $fw = @($j.runtimeOptions.framework) + @($j.runtimeOptions.frameworks) | Where-Object { $_ } | Select-Object -First 1
+    if ($fw.version -match '^(\d+)\.') { return $Matches[1] }
+    return ''
+}
+
+function Ensure-DotNet([string]$v) {
+    if (-not $v) { return }
+    if (Test-DesktopRuntime $v) { Log ".NET Desktop Runtime $v presente"; return }
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        Log "Installo .NET Desktop Runtime $v con winget..."
+        try {
+            & winget install --id "Microsoft.DotNet.DesktopRuntime.$v" -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
+            Log "winget terminato con codice $LASTEXITCODE"
+        } catch { Log "winget non riuscito: $($_.Exception.Message)" }
+        if (Test-DesktopRuntime $v) { Log ".NET Desktop Runtime $v installato"; return }
+    }
+    Log "Scarico l'installer ufficiale di .NET Desktop Runtime $v da Microsoft..."
+    $exe = Join-Path $env:TEMP "windowsdesktop-runtime-$v-win-x64.exe"
+    Invoke-WebRequest -Uri "https://aka.ms/dotnet/$v.0/windowsdesktop-runtime-win-x64.exe" -OutFile $exe -UseBasicParsing
+    $p = Start-Process -FilePath $exe -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
+    Remove-Item $exe -Force -ErrorAction SilentlyContinue
+    Log "Installer .NET terminato con codice $($p.ExitCode)"
+    if (-not (Test-DesktopRuntime $v)) { throw ".NET Desktop Runtime $v non installato: LibreHardwareMonitor non potra' partire" }
+    Log ".NET Desktop Runtime $v installato"
 }
 
 # Driver PawnIO usato dalle versioni recenti di LHM per leggere i sensori (se non c'e', LHM lo chiede).
@@ -135,10 +171,11 @@ function Ensure-PawnIO {
 
 function Register-LhmTask([string]$exePath) {
     $action = New-ScheduledTaskAction -Execute $exePath -WorkingDirectory (Split-Path $exePath)
-    $trigger = New-ScheduledTaskTrigger -AtLogOn
+    # Nessun avvio automatico all'accesso: LHM lo avvia l'app quando parte (e lo chiude quando
+    # esce). L'attivita' serve solo per avviarlo con i privilegi necessari senza chiedere ogni volta l'UAC.
     $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest   # gruppo Users
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     Log "Attivita' pianificata creata: $TaskName"
 }
 
@@ -168,7 +205,9 @@ try {
             }
             if ($existing -and -not $Force) {
                 # Aggiornamento dell'app: LHM c'e' gia', si controllano solo configurazione e avvio.
-                Log "Gia' installato in $($existing.DirectoryName): controllo configurazione e avvio"
+                Log "Gia' installato in $($existing.DirectoryName): controllo componenti, configurazione e avvio"
+                Ensure-DotNet (Get-LhmDotNetVersion $existing.DirectoryName)
+                Ensure-PawnIO
                 Set-LhmConfig $existing.DirectoryName
                 Register-LhmTask $existing.FullName
                 [void](Start-Lhm)
@@ -204,7 +243,7 @@ try {
             Get-ChildItem $Dir -Recurse | Unblock-File -ErrorAction SilentlyContinue
             Log "Installato in $($exe.DirectoryName)"
 
-            Ensure-DotNet $asset.name
+            Ensure-DotNet (Get-LhmDotNetVersion $exe.DirectoryName)
             Ensure-PawnIO
             Set-LhmConfig $exe.DirectoryName
             Register-LhmTask $exe.FullName
@@ -212,6 +251,11 @@ try {
             Log '=== Fine installazione ==='
         }
         'Start' { if (-not (Start-Lhm)) { exit 2 } }
+        'Stop' {
+            # Chiamato dall'app quando esce: termina l'attivita' (e quindi LHM) senza chiedere l'UAC.
+            Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+            Stop-Lhm
+        }
         'Uninstall' {
             Log '=== Rimozione LibreHardwareMonitor ==='
             Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue

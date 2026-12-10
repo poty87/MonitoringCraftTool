@@ -214,10 +214,97 @@ fn lhm_start(app: tauri::AppHandle) -> Result<(), String> {
     lhm::start(&lhm_script(&app)?)
 }
 
+// ----- avvio con il computer e icona nella barra di sistema
+
+const TRAY_ID: &str = "mct-tray";
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Icona nella barra di sistema: clic per aprire, menu con Apri ed Esci.
+fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    if app.tray_by_id(TRAY_ID).is_some() {
+        return Ok(());
+    }
+    let open = MenuItem::with_id(app, "open", "Apri MonitoringCraftTool", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Esci", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut b = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("MonitoringCraftTool")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "open" => show_main(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        b = b.icon(icon.clone());
+    }
+    b.build(app)?;
+    Ok(())
+}
+
+fn autostart_enabled(app: &tauri::AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn autostart_get(app: tauri::AppHandle) -> bool {
+    autostart_enabled(&app)
+}
+
+/// Attiva/disattiva l'avvio con Windows; con l'avvio attivo l'app vive nella barra di sistema.
+#[tauri::command]
+fn autostart_set(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let al = app.autolaunch();
+    if enabled { al.enable() } else { al.disable() }.map_err(|e| e.to_string())?;
+    if enabled {
+        create_tray(&app).map_err(|e| e.to_string())?;
+    } else {
+        let _ = app.remove_tray_by_id(TRAY_ID);
+    }
+    Ok(autostart_enabled(&app))
+}
+
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        // Una sola istanza: riaprendo il programma si mostra la finestra gia' aperta.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--autostart"])))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .on_window_event(|window, event| {
+            // Con l'avvio automatico attivo la X nasconde la finestra nella barra di sistema.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.app_handle().tray_by_id(TRAY_ID).is_some() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(|app| {
+            let from_autostart = std::env::args().any(|a| a == "--autostart");
+            if autostart_enabled(app.handle()) {
+                create_tray(app.handle())?;
+            }
+            if !from_autostart {
+                show_main(app.handle());
+            }
+
             let monitor = Monitor::new();
             let info = monitor.system_info();
             let engine = Arc::new(Mutex::new(Engine {
@@ -341,8 +428,18 @@ fn main() {
             settings_export,
             update::check_update,
             update::install_update,
-            update::app_version
+            update::app_version,
+            autostart_get,
+            autostart_set
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("errore all'avvio di MonitoringCraftTool");
+    app.run(|handle, event| {
+        // LibreHardwareMonitor vive insieme all'app: quando l'app esce lo chiudiamo.
+        if let tauri::RunEvent::Exit = event {
+            if let Ok(script) = lhm_script(handle) {
+                lhm::stop(&script);
+            }
+        }
+    });
 }
