@@ -189,7 +189,8 @@ impl SysSource {
     }
 
     /// Server llama.cpp in esecuzione: (pid, nome processo, host, porta) letti dalla riga di comando.
-    pub fn llama_servers(&self) -> Vec<(u32, String, String, u16)> {
+    /// llama-server in esecuzione: (pid, nome, host, porta, chiave API se il server ne richiede una).
+    pub fn llama_servers(&self) -> Vec<(u32, String, String, u16, Option<String>)> {
         let Some(s) = self.sys.as_ref() else { return vec![] };
         let mut out = Vec::new();
         for (pid, p) in s.processes() {
@@ -199,7 +200,8 @@ impl SysSource {
             }
             let args: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
             let (host, port) = parse_server_args(&args);
-            out.push((pid.as_u32(), p.name().to_string_lossy().into_owned(), host, port));
+            let key = server_api_key(&args);
+            out.push((pid.as_u32(), p.name().to_string_lossy().into_owned(), host, port, key));
         }
         out.sort_by_key(|x| x.3);
         out.dedup_by_key(|x| x.3);
@@ -234,6 +236,34 @@ pub fn parse_server_args(args: &[String]) -> (String, u16) {
     (host, port)
 }
 
+/// Chiave API di llama-server: `--api-key K` (anche lista separata da virgole) oppure
+/// `--api-key-file F` (una chiave per riga). Unsloth Studio, per esempio, usa un file.
+pub fn server_api_key(args: &[String]) -> Option<String> {
+    for (i, a) in args.iter().enumerate() {
+        let (key, inline) = match a.split_once('=') {
+            Some((k, v)) => (k, Some(v.to_string())),
+            None => (a.as_str(), None),
+        };
+        let val = || inline.clone().or_else(|| args.get(i + 1).cloned());
+        match key {
+            "--api-key" => {
+                if let Some(k) = val().and_then(|v| v.split(',').map(str::trim).find(|k| !k.is_empty()).map(String::from)) {
+                    return Some(k);
+                }
+            }
+            "--api-key-file" => {
+                if let Some(text) = val().and_then(|f| std::fs::read_to_string(f.trim_matches('"')).ok()) {
+                    if let Some(k) = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')) {
+                        return Some(k.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -242,5 +272,11 @@ mod tests {
         assert_eq!(super::parse_server_args(&a(&["llama-server", "-m", "x.gguf", "--port", "8001"])), ("127.0.0.1".into(), 8001));
         assert_eq!(super::parse_server_args(&a(&["llama-server", "--host=0.0.0.0", "--port=9000"])), ("127.0.0.1".into(), 9000));
         assert_eq!(super::parse_server_args(&a(&["llama-server"])), ("127.0.0.1".into(), 8080));
+        assert_eq!(super::server_api_key(&a(&["llama-server", "--api-key", "k1,k2"])), Some("k1".into()));
+        let f = std::env::temp_dir().join(format!("mct_key_{}", std::process::id()));
+        std::fs::write(&f, "\nsegreta\n").unwrap();
+        assert_eq!(super::server_api_key(&a(&["llama-server", "--port", "64660", "--api-key-file", f.to_str().unwrap()])), Some("segreta".into()));
+        std::fs::remove_file(f).ok();
+        assert_eq!(super::server_api_key(&a(&["llama-server"])), None);
     }
 }

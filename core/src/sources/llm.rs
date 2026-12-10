@@ -105,7 +105,15 @@ impl LlmSource {
     }
 
     fn get(&self, url: &str) -> Option<String> {
-        self.http.get(url).call().ok()?.body_mut().read_to_string().ok()
+        self.get_auth(url, None)
+    }
+    /// GET con eventuale chiave API (llama-server avviato con --api-key / --api-key-file).
+    fn get_auth(&self, url: &str, key: Option<&str>) -> Option<String> {
+        let mut req = self.http.get(url);
+        if let Some(k) = key {
+            req = req.header("Authorization", &format!("Bearer {k}"));
+        }
+        req.call().ok()?.body_mut().read_to_string().ok()
     }
     fn get_json(&self, url: &str) -> Option<Value> {
         serde_json::from_str(&self.get(url)?).ok()
@@ -124,11 +132,11 @@ impl LlmSource {
         // Unsloth Studio, Hermes, ecc.), piu' la porta predefinita 8080.
         let mut servers = sys.llama_servers();
         if !servers.iter().any(|s| s.3 == 8080) {
-            servers.push((0, String::new(), "127.0.0.1".into(), 8080));
+            servers.push((0, String::new(), "127.0.0.1".into(), 8080, None));
         }
         let mut seen = Vec::new();
-        for (pid, pname, host, port) in servers {
-            let mut r = self.llamacpp(&host, port);
+        for (pid, pname, host, port, key) in servers {
+            let mut r = self.llamacpp(&host, port, key.as_deref());
             if !r.online && pid == 0 {
                 continue;
             }
@@ -193,10 +201,11 @@ impl LlmSource {
         r
     }
 
-    fn llamacpp(&mut self, host: &str, port: u16) -> LlmRuntime {
+    fn llamacpp(&mut self, host: &str, port: u16, key: Option<&str>) -> LlmRuntime {
         let base = format!("http://{host}:{port}");
         let mut r = LlmRuntime { name: format!("llama.cpp :{port}"), endpoint: base.clone(), ..Default::default() };
-        let Some(props) = self.get_json(&format!("{base}/props")) else { return r };
+        let get_json = |me: &Self, url: String| me.get_auth(&url, key).and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let Some(props) = get_json(self, format!("{base}/props")) else { return r };
         // /props esiste anche in altri server: controlliamo che sia llama.cpp
         if props.get("default_generation_settings").is_none() && props.get("model_path").is_none() {
             return r;
@@ -207,8 +216,8 @@ impl LlmSource {
         let n_ctx = props["default_generation_settings"]["n_ctx"].as_u64().or(props["n_ctx"].as_u64());
         r.models.push(LlmModel { name, context: n_ctx, ..Default::default() });
 
-        let slots = self.get_json(&format!("{base}/slots"));
-        let metrics_text = self.get(&format!("{base}/metrics")).filter(|t| t.contains("llamacpp:"));
+        let slots = get_json(self, format!("{base}/slots"));
+        let metrics_text = self.get_auth(&format!("{base}/metrics"), key).filter(|t| t.contains("llamacpp:"));
         if let Some(text) = &metrics_text {
             r.metrics = parse_llamacpp_metrics(text);
         }

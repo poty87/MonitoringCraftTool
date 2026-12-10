@@ -1,6 +1,6 @@
 [package]
 name = "monitoring-craft-tool"
-version = "0.5.0"
+version = "0.5.1"
 description = "MonitoringCraftTool - monitoraggio dei parametri del PC"
 edition = "2021"
 
@@ -13,4 +13,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 mct-core = { path = "../core" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+# Aggiornamenti: su Windows le richieste HTTPS passano dallo stack di sistema (SChannel),
+# lo stesso di Edge: usa i certificati, il proxy e gli antivirus configurati in Windows.
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
+
+[target.'cfg(not(windows))'.dependencies]
 tauri-plugin-updater = "2"
