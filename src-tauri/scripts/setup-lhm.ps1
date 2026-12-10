@@ -1,4 +1,4 @@
-<#
+﻿<#
   MonitoringCraftTool - installazione e avvio di LibreHardwareMonitor (LHM)
 
   -Mode Install    (se manca, o con -Force) scarica l'ultima versione di LHM, la configura (web server sulla porta 8085,
@@ -40,9 +40,43 @@ function Get-LhmExe {
     Get-ChildItem -Path $Dir -Recurse -Filter 'LibreHardwareMonitor.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
 }
 function Stop-Lhm {
-    Get-Process -Name 'LibreHardwareMonitor' -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase) } |
-        Stop-Process -Force -ErrorAction SilentlyContinue
+    $procs = @(Get-Process -Name 'LibreHardwareMonitor' -ErrorAction SilentlyContinue |
+        Where-Object { -not $_.Path -or $_.Path.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase) })
+    $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+    # Stop-Process non aspetta: finche' il processo non e' chiuso i suoi file restano bloccati.
+    $procs | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+}
+
+# Elimina la cartella di LHM in modo "tutto o niente": prima la rinomina (fallisce se un file
+# e' ancora in uso) e solo dopo la cancella. Cosi' non resta mai un'installazione a meta',
+# che all'avvio darebbe l'errore 0x80008083 (runtime .NET non trovato).
+function Remove-LhmDir {
+    if (-not (Test-Path $Dir)) { return $true }
+    $trash = "$Dir.old_$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    for ($i = 0; $i -lt 5; $i++) {
+        try { Rename-Item -Path $Dir -NewName (Split-Path $trash -Leaf) -ErrorAction Stop; break }
+        catch { Start-Sleep -Seconds 2 }
+    }
+    if (Test-Path $Dir) { Log "Cartella di LHM in uso: non la tocco ($Dir)"; return $false }
+    Remove-Item $trash -Recurse -Force -ErrorAction SilentlyContinue
+    return $true
+}
+
+# Controlla che l'installazione sia completa: elenco dei file scritto dopo l'estrazione
+# oppure, per le installazioni vecchie, i file indispensabili della versione .NET.
+function Test-LhmIntact($exe) {
+    $list = Join-Path $Dir '.mct-files.txt'
+    if (Test-Path $list) {
+        $missing = @(Get-Content $list | Where-Object { $_ -and -not (Test-Path (Join-Path $Dir $_)) })
+        if ($missing.Count) { Log "File mancanti: $($missing[0..([Math]::Min(4, $missing.Count - 1))] -join ', ')"; return $false }
+        return $true
+    }
+    $d = $exe.DirectoryName
+    if ((Test-Path (Join-Path $d 'LibreHardwareMonitor.dll')) -and -not (Test-Path (Join-Path $d 'LibreHardwareMonitor.runtimeconfig.json'))) {
+        Log 'Manca LibreHardwareMonitor.runtimeconfig.json'
+        return $false
+    }
+    return $true
 }
 
 # Imposta le opzioni di LHM nel suo file di configurazione (accanto all'eseguibile).
@@ -128,6 +162,10 @@ try {
             if (-not (Test-Admin)) { throw 'Servono i privilegi di amministratore' }
             Log '=== Installazione LibreHardwareMonitor ==='
             $existing = Get-LhmExe
+            if ($existing -and -not $Force -and -not (Test-LhmIntact $existing)) {
+                Log 'Installazione di LHM incompleta: la riscarico'
+                $Force = $true
+            }
             if ($existing -and -not $Force) {
                 # Aggiornamento dell'app: LHM c'e' gia', si controllano solo configurazione e avvio.
                 Log "Gia' installato in $($existing.DirectoryName): controllo configurazione e avvio"
@@ -152,10 +190,13 @@ try {
             if (Test-Path $Dir) {
                 # conserva la configurazione esistente
                 Get-ChildItem $Dir -Recurse -Filter 'LibreHardwareMonitor.config' | Select-Object -First 1 | Copy-Item -Destination (Join-Path $Root 'lhm.config.bak') -Force
-                Remove-Item $Dir -Recurse -Force
+                if (-not (Remove-LhmDir)) { throw 'LibreHardwareMonitor e'' ancora in esecuzione: chiudilo e riprova' }
             }
             Expand-Archive -Path $tmp -DestinationPath $Dir -Force
             Remove-Item $tmp -Force
+            # elenco dei file installati, per accorgersi in futuro di un'installazione rovinata
+            Get-ChildItem $Dir -Recurse -File | ForEach-Object { $_.FullName.Substring($Dir.Length + 1) } |
+                Set-Content -Path (Join-Path $Dir '.mct-files.txt') -Encoding UTF8
             $exe = Get-LhmExe
             if (-not $exe) { throw 'LibreHardwareMonitor.exe non trovato nel pacchetto' }
             $bak = Join-Path $Root 'lhm.config.bak'
@@ -175,9 +216,7 @@ try {
             Log '=== Rimozione LibreHardwareMonitor ==='
             Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
             Stop-Lhm
-            Start-Sleep -Seconds 1
-            if (Test-Path $Dir) { Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue }
-            Log 'Rimosso'
+            if (Remove-LhmDir) { Log 'Rimosso' }
         }
     }
     exit 0
