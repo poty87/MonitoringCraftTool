@@ -43,7 +43,9 @@ cargo test -p mct-core || goto :errore
 pushd src-tauri
 cargo tauri build || ( popd & goto :errore )
 popd
-set "SETUP=%CARGO_TARGET_DIR%\release\bundle\nsis\MonitoringCraftTool_0.3.0_x64-setup.exe"
+for /f "delims=" %%v in ('powershell -NoProfile -Command "(Get-Content src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version"') do set "VER=%%v"
+set "SETUP=%CARGO_TARGET_DIR%\release\bundle\nsis\MonitoringCraftTool_%VER%_x64-setup.exe"
+echo   Versione %VER%
 if exist "P:\" (
   if not exist "%DEST%\installer" mkdir "%DEST%\installer"
   copy /Y "%SETUP%" "%DEST%\installer\" >nul && echo   Installer copiato in %DEST%\installer
@@ -59,12 +61,12 @@ gh auth status || ( echo   ERRORE: GitHub CLI non e' collegato. Esegui:  gh auth
 git config user.name >nul 2>nul || ( echo   ERRORE: configura git con:  git config --global user.name "Nome"  e  git config --global user.email "email" & goto :eof )
 if not exist ".git" ( git init -b main || goto :errore )
 git add -A || goto :errore
-git diff --cached --quiet || git commit -m "MonitoringCraftTool 0.3.0: monitoraggio PC con installer" || goto :errore
+git diff --cached --quiet || git commit -m "MonitoringCraftTool %VER%" || goto :errore
 git remote get-url origin >nul 2>nul || (
   gh repo create MonitoringCraftTool --public --source . --remote origin --description "Monitoraggio completo dei parametri del PC: tensioni, frequenze, temperature, dashboard personalizzabile, registrazione su file e LLM" || goto :errore
 )
 git push -u origin main || goto :errore
-gh release view v0.3.0 >nul 2>nul || gh release create v0.3.0 "%SETUP%" --title "MonitoringCraftTool 0.3.0" --notes "Scarica MonitoringCraftTool_0.3.0_x64-setup.exe e avvialo. L'installer scarica e configura anche LibreHardwareMonitor." || goto :errore
+gh release view v%VER% >nul 2>nul || gh release create v%VER% "%SETUP%" --title "MonitoringCraftTool %VER%" --notes "Scarica MonitoringCraftTool_%VER%_x64-setup.exe e avvialo. L'installer scarica e configura anche LibreHardwareMonitor." || goto :errore
 for /f "delims=" %%u in ('gh repo view --json url -q .url') do set "URL=%%u"
 echo.
 echo FATTO. Repository: %URL%

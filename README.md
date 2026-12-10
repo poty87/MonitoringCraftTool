@@ -13,7 +13,11 @@ tutto ciò che oggi richiede Gestione attività, MSI Afterburner e HWiNFO.
 - **Registrazione su file**: scheda *Registrazione* → scegli i sensori (quelli della dashboard,
   tutti, o una selezione) e premi *Avvia*. Vedi sotto come è protetta dai crash.
 - **Scheda LLM**: modelli caricati in Ollama, LM Studio o llama.cpp, con memoria occupata in VRAM e RAM,
-  contesto, quantizzazione e consumo del processo; con llama.cpp anche token/s e cache KV.
+  contesto, quantizzazione e consumo del processo. Per llama.cpp l'app trova da sola ogni `llama-server`
+  in esecuzione (anche quelli avviati da Unsloth Studio o da agent) e mostra per l'ultima richiesta:
+  contesto usato/totale, token del prompt con velocità di lettura, token generati con velocità media.
+  Prompt e velocità di lettura richiedono che `llama-server` sia avviato con `--metrics`; senza, l'app stima
+  token generati e velocità dall'avanzamento degli slot.
 
 ## Installazione
 
