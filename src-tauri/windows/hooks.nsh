@@ -1,5 +1,5 @@
 ; Hook dell'installer NSIS generato da Tauri.
-; Dopo l'installazione scarica e configura LibreHardwareMonitor; alla disinstallazione lo rimuove.
+; Dopo l'installazione scarica e configura LibreHardwareMonitor (se manca); alla disinstallazione lo rimuove.
 
 !macro NSIS_HOOK_POSTINSTALL
   DetailPrint "Scarico e configuro LibreHardwareMonitor (sensori di tensioni, temperature e ventole)..."
@@ -11,7 +11,10 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  DetailPrint "Rimuovo LibreHardwareMonitor installato da MonitoringCraftTool..."
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\scripts\setup-lhm.ps1" -Mode Uninstall'
-  Pop $0
+  ; Durante un aggiornamento (/UPDATE) LibreHardwareMonitor resta installato.
+  ${If} $UpdateMode <> 1
+    DetailPrint "Rimuovo LibreHardwareMonitor installato da MonitoringCraftTool..."
+    nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\scripts\setup-lhm.ps1" -Mode Uninstall'
+    Pop $0
+  ${EndIf}
 !macroend

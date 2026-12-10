@@ -72,7 +72,7 @@ pub fn install(script: &Path) -> Result<(), String> {
         return Err("Disponibile solo su Windows".into());
     }
     let inner = format!(
-        "-NoProfile -ExecutionPolicy Bypass -File \"{}\" -Mode Install",
+        "-NoProfile -ExecutionPolicy Bypass -File \"{}\" -Mode Install -Force",
         script.to_string_lossy()
     );
     let ps = format!(
