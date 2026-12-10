@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod lhm;
+mod settings;
+mod update;
 
 use mct_core::history::{History, HistoryOut};
 use mct_core::logger::{LogColumn, LogStatus, Logger};
@@ -24,9 +26,14 @@ struct Engine {
     log_every: u32,
     log_counter: u32,
     log_error: Option<String>,
+    /// Sessione di registrazione: nome base, parte corrente e revisione del catalogo.
+    log_session: String,
+    log_part: u32,
+    log_rev: u64,
 }
 
 struct AppState {
+    settings: settings::Settings,
     engine: Arc<Mutex<Engine>>,
     interval_ms: Arc<AtomicU64>,
     info: SystemInfo,
@@ -66,31 +73,74 @@ fn reset_minmax(state: tauri::State<'_, AppState>) {
     state.engine.lock().unwrap().monitor.reset_minmax();
 }
 
+/// Apre un file di registrazione con TUTTI i sensori del catalogo attuale e scrive accanto
+/// un file `_info.txt` che descrive PC e colonne (utile anche per farlo analizzare a Claude).
+fn open_log(e: &mut Engine, dir: &std::path::Path, info: &SystemInfo) -> Result<Logger, String> {
+    let cat = e.monitor.catalog();
+    let columns: Vec<LogColumn> = cat
+        .sensors
+        .iter()
+        .map(|s| {
+            let hw = cat.hardware.iter().find(|h| h.id == s.hw).map(|h| h.name.as_str()).unwrap_or("");
+            let unit = if s.unit.is_empty() { String::new() } else { format!(" [{}]", s.unit) };
+            LogColumn { id: s.id.clone(), label: format!("{hw} - {}{unit}", s.name) }
+        })
+        .collect();
+    if columns.is_empty() {
+        return Err("Nessun sensore disponibile".into());
+    }
+    let name = if e.log_part <= 1 { e.log_session.clone() } else { format!("{}_parte{}", e.log_session, e.log_part) };
+    let logger = Logger::start(dir, &name, columns).map_err(|err| format!("Impossibile creare il file: {err}"))?;
+    e.log_rev = cat.rev;
+
+    let mut txt = String::new();
+    use std::fmt::Write as _;
+    let _ = writeln!(txt, "MonitoringCraftTool {} - registrazione sensori", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(txt, "File dati: {}.csv (parte {})", name, e.log_part.max(1));
+    let _ = writeln!(txt, "Avvio: {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z"));
+    let _ = writeln!(txt, "Intervallo: una riga ogni {} campioni (vedi la colonna Data e ora)", e.log_every);
+    let _ = writeln!(txt, "\nPC: {}\nSistema: {}\nCPU: {} ({} core fisici, {} logici)\nRAM: {:.1} GB",
+        info.hostname, info.os, info.cpu_model,
+        info.cores_physical.map(|c| c.to_string()).unwrap_or_else(|| "?".into()), info.cores_logical,
+        info.ram_total as f64 / 1_073_741_824.0);
+    let _ = writeln!(txt, "\nHardware rilevato:");
+    for h in &cat.hardware {
+        let _ = writeln!(txt, "- [{}] {} (fonte: {})", h.kind, h.name, h.source);
+    }
+    let _ = writeln!(txt, "\nFormato CSV: separatore ';', virgola decimale, UTF-8 con BOM, una riga per campione.");
+    let _ = writeln!(txt, "Cella vuota = sensore non disponibile in quel momento. Ultima colonna = processi che usavano piu' CPU.");
+    let _ = writeln!(txt, "Se compaiono nuovi sensori (es. un modello LLM caricato) la registrazione continua in un file _parteN.");
+    let _ = writeln!(txt, "Unita': B/s = byte al secondo, B = byte, % = percentuale; le altre sono indicate tra [] nell'intestazione.");
+    let _ = writeln!(txt, "\nColonne (n. ; hardware ; categoria ; sensore ; unita' ; id):");
+    for (i, s) in cat.sensors.iter().enumerate() {
+        let hw = cat.hardware.iter().find(|h| h.id == s.hw).map(|h| h.name.as_str()).unwrap_or("");
+        let _ = writeln!(txt, "{} ; {} ; {} ; {} ; {} ; {}", i + 2, hw, s.category, s.name, s.unit, s.id);
+    }
+    let _ = std::fs::write(dir.join(format!("{name}_info.txt")), txt);
+    Ok(logger)
+}
+
+/// Testo per la colonna "Processi principali": i 5 processi con piu' CPU.
+fn top_processes(sample: &Sample) -> String {
+    let mut p: Vec<_> = sample.processes.iter().filter(|p| p.cpu >= 0.5).collect();
+    p.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+    p.iter().take(5).map(|p| format!("{} {:.0}", p.name, p.cpu)).collect::<Vec<_>>().join(", ")
+}
+
 #[tauri::command]
-fn start_log(ids: Vec<String>, every: u32, state: tauri::State<'_, AppState>) -> Result<LogStatus, String> {
+fn start_log(every: u32, state: tauri::State<'_, AppState>) -> Result<LogStatus, String> {
     let mut e = state.engine.lock().unwrap();
     if let Some(old) = e.logger.take() {
         let _ = old.stop();
     }
-    let cat = e.monitor.catalog();
-    let columns: Vec<LogColumn> = ids
-        .iter()
-        .filter_map(|id| {
-            let s = cat.sensors.iter().find(|s| &s.id == id)?;
-            let hw = cat.hardware.iter().find(|h| h.id == s.hw).map(|h| h.name.as_str()).unwrap_or("");
-            let unit = if s.unit.is_empty() { String::new() } else { format!(" [{}]", s.unit) };
-            Some(LogColumn { id: id.clone(), label: format!("{hw} - {}{unit}", s.name) })
-        })
-        .collect();
-    if columns.is_empty() {
-        return Err("Nessun sensore selezionato".into());
-    }
-    let logger = Logger::start(&state.log_dir, columns).map_err(|err| format!("Impossibile creare il file: {err}"))?;
-    let st = logger.status();
-    e.logger = Some(logger);
     e.log_every = every.max(1);
     e.log_counter = 0;
     e.log_error = None;
+    e.log_session = format!("MCT_{}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"));
+    e.log_part = 1;
+    let logger = open_log(&mut e, &state.log_dir, &state.info)?;
+    let st = logger.status();
+    e.logger = Some(logger);
     Ok(st)
 }
 
@@ -115,6 +165,36 @@ fn open_log_folder(state: tauri::State<'_, AppState>) -> Result<(), String> {
     std::process::Command::new(cmd).arg(&state.log_dir).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn settings_load(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.settings.load()
+}
+
+#[tauri::command]
+fn settings_save(json: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.settings.save(&json)
+}
+
+#[tauri::command]
+fn backups_list(state: tauri::State<'_, AppState>) -> Vec<settings::BackupInfo> {
+    state.settings.list()
+}
+
+#[tauri::command]
+fn backup_read(name: String, state: tauri::State<'_, AppState>) -> Result<String, String> {
+    state.settings.read_backup(&name)
+}
+
+#[tauri::command]
+fn backup_now(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.settings.backup_now()
+}
+
+#[tauri::command]
+fn settings_export(json: String, state: tauri::State<'_, AppState>) -> Result<String, String> {
+    state.settings.export(&json)
+}
+
 fn lhm_script(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path().resolve("scripts/setup-lhm.ps1", BaseDirectory::Resource).map_err(|e| e.to_string())
 }
@@ -136,6 +216,7 @@ fn lhm_start(app: tauri::AppHandle) -> Result<(), String> {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let monitor = Monitor::new();
             let info = monitor.system_info();
@@ -146,6 +227,9 @@ fn main() {
                 log_every: 1,
                 log_counter: 0,
                 log_error: None,
+                log_session: String::new(),
+                log_part: 0,
+                log_rev: 0,
             }));
             let interval_ms = Arc::new(AtomicU64::new(1000));
             let log_dir = app
@@ -154,7 +238,18 @@ fn main() {
                 .unwrap_or_else(|_| std::env::temp_dir())
                 .join("MonitoringCraftTool")
                 .join("Registrazioni");
-            app.manage(AppState { engine: engine.clone(), interval_ms: interval_ms.clone(), info, log_dir });
+            let settings = settings::Settings {
+                dir: app.path().app_config_dir().unwrap_or_else(|_| std::env::temp_dir().join("MonitoringCraftTool")),
+                export_dir: app
+                    .path()
+                    .document_dir()
+                    .unwrap_or_else(|_| std::env::temp_dir())
+                    .join("MonitoringCraftTool")
+                    .join("Backup"),
+            };
+            let log_dir_thread = log_dir.clone();
+            let info_thread = info.clone();
+            app.manage(AppState { settings, engine: engine.clone(), interval_ms: interval_ms.clone(), info, log_dir });
 
             let handle = app.handle().clone();
             let mut checked_lhm = false;
@@ -167,13 +262,39 @@ fn main() {
                     let cat = e.monitor.catalog();
                     e.history.push(sample.t, cat.sensors.iter().map(|s| s.id.as_str()).zip(sample.values.iter().copied()));
 
+                    // Nuovi sensori comparsi durante la registrazione: si continua in un nuovo file
+                    // (parte N) che li comprende tutti, cosi' nulla resta fuori dal log.
+                    let mut rotate = false;
+                    if e.logger.is_some() && cat.rev != e.log_rev {
+                        let known: std::collections::HashSet<&str> =
+                            e.logger.as_ref().map(|l| l.column_ids().collect()).unwrap_or_default();
+                        let new_sensors = cat.sensors.iter().any(|s| !known.contains(s.id.as_str()));
+                        e.log_rev = cat.rev;
+                        rotate = new_sensors;
+                    }
+                    if rotate {
+                        {
+                            if let Some(old) = e.logger.take() {
+                                let _ = old.stop();
+                            }
+                            e.log_part += 1;
+                            match open_log(e, &log_dir_thread, &info_thread) {
+                                Ok(l) => e.logger = Some(l),
+                                Err(err) => e.log_error = Some(format!("Registrazione interrotta: {err}")),
+                            }
+                        }
+                    }
+                    let cat = e.monitor.catalog();
                     if let Some(logger) = e.logger.as_mut() {
                         e.log_counter += 1;
                         if e.log_counter >= e.log_every {
                             e.log_counter = 0;
-                            let res = logger.write_row(sample.t, |id| {
-                                cat.sensors.iter().position(|s| s.id == id).map(|i| sample.values[i])
-                            });
+                            let note = top_processes(&sample);
+                            let res = logger.write_row(
+                                sample.t,
+                                |id| cat.sensors.iter().position(|s| s.id == id).map(|i| sample.values[i]),
+                                &note,
+                            );
                             if let Err(err) = res {
                                 e.log_error = Some(format!("Registrazione interrotta: {err}"));
                                 if let Some(l) = e.logger.take() {
@@ -211,7 +332,16 @@ fn main() {
             open_log_folder,
             lhm_info,
             lhm_install,
-            lhm_start
+            lhm_start,
+            settings_load,
+            settings_save,
+            backups_list,
+            backup_read,
+            backup_now,
+            settings_export,
+            update::check_update,
+            update::install_update,
+            update::app_version
         ])
         .run(tauri::generate_context!())
         .expect("errore all'avvio di MonitoringCraftTool");

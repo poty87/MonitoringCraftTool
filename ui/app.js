@@ -11,10 +11,42 @@ const view = $("view");
 const MAX_POINTS = 3600;
 
 // ------------------------------------------------------------------ stato
+const SETTINGS_KEYS = ["mct-pins", "mct-range", "mct-expanded", "mct-closed", "mct-tab", "mct-logsel", "mct-interval", "mct-theme", "mct-autoupdate"];
+let saveTimer = null;
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { localStorage.setItem(k, JSON.stringify(v)); },
+  set(k, v) {
+    localStorage.setItem(k, JSON.stringify(v));
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveSettings, 1000); // salvataggio su file (con backup) dopo 1 s
+  },
 };
+function settingsJson() {
+  const o = {};
+  for (const k of SETTINGS_KEYS) { const v = localStorage.getItem(k); if (v != null) o[k] = JSON.parse(v); }
+  return JSON.stringify(o, null, 2);
+}
+function saveSettings() {
+  return api.invoke("settings_save", { json: settingsJson() }).catch((e) => console.error("Salvataggio impostazioni:", e));
+}
+/** Applica impostazioni lette da file (avvio, ripristino, importazione). */
+function applySettings(obj, save) {
+  for (const k of SETTINGS_KEYS) if (k in obj) localStorage.setItem(k, JSON.stringify(obj[k]));
+  pins = store.get("mct-pins", []);
+  dashRange = store.get("mct-range", 300);
+  expanded = new Set(store.get("mct-expanded", []));
+  closedGroups = new Set(store.get("mct-closed", []));
+  activeTab = store.get("mct-tab", "dashboard");
+  logSel = store.get("mct-logsel", { every: 1 });
+  intervalMs = store.get("mct-interval", 1000);
+  const th = store.get("mct-theme", null);
+  if (th) document.documentElement.dataset.theme = th;
+  $("interval").value = String(intervalMs);
+  api.invoke("set_interval", { ms: intervalMs });
+  if (save) saveSettings();
+  buildNav();
+  renderView();
+}
 let catalog = { rev: -1, hardware: [], sensors: [] };
 let idx = new Map();      // id sensore -> posizione nei valori
 let metaById = new Map(); // id sensore -> descrizione
@@ -27,7 +59,7 @@ let dashRange = store.get("mct-range", 300);           // secondi mostrati nei g
 let expanded = new Set(store.get("mct-expanded", []));
 let closedGroups = new Set(store.get("mct-closed", []));
 let activeTab = store.get("mct-tab", "dashboard");
-let logSel = store.get("mct-logsel", { mode: "dashboard", ids: [], every: 1 });
+let logSel = store.get("mct-logsel", { every: 1 });
 let intervalMs = store.get("mct-interval", 1000);
 let cells = new Map();    // id -> { val, min, max } celle da aggiornare
 let charts = [];          // grafici visibili: { canvas, id }
@@ -46,6 +78,7 @@ const ICONS = {
   llm: '<path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5z"/>',
   other: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
   log: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
 };
 const TABS = [
   { id: "dashboard", label: "Dashboard" },
@@ -59,6 +92,7 @@ const TABS = [
   { id: "other", label: "Altro", kind: "other", hideEmpty: true },
   { sep: true },
   { id: "log", label: "Registrazione" },
+  { id: "settings", label: "Impostazioni" },
 ];
 
 const CATEGORIES = [
@@ -205,6 +239,7 @@ function renderView() {
   $("tab-title").textContent = tab.label;
   if (tab.id === "dashboard") renderDashboard();
   else if (tab.id === "log") renderLog();
+  else if (tab.id === "settings") renderSettings();
   else renderKind(tab.kind);
   ensureSeries([...watchedIds()]).then(updateView);
   updateView();
@@ -404,6 +439,27 @@ function requestBlock(q) {
 }
 
 // ----- dashboard
+// Colori tenui dei riquadri: di base dipendono dal componente (CPU, GPU...), ma ogni
+// riquadro puo' averne uno scelto a mano. Sono mescolati allo sfondo al 12-14%,
+// quindi testo bianco e grafici restano ben leggibili.
+const TILE_COLORS = [
+  ["blu", "#4a8fd9"], ["verde", "#3fae6a"], ["viola", "#9b72d6"], ["arancio", "#d0873a"],
+  ["giallo", "#c9a227"], ["turchese", "#2fb0ae"], ["rosa", "#d46a9a"], ["rosso", "#d25555"],
+];
+const KIND_COLOR = { cpu: "#4a8fd9", gpu: "#3fae6a", memory: "#9b72d6", motherboard: "#d0873a", storage: "#c9a227", network: "#2fb0ae", llm: "#d46a9a" };
+function tileColor(p, hw) {
+  if (p.color === "none") return null;
+  if (p.color) return p.color;
+  return hw ? KIND_COLOR[hw.kind] ?? null : null;
+}
+function colorMenu(p) {
+  const cur = p.color ?? "auto";
+  return `<div class="cmenu" role="menu">
+    <button class="sw auto ${cur === "auto" ? "on" : ""}" data-c="auto" title="Automatico (in base al componente)">A</button>
+    ${TILE_COLORS.map(([n, c]) => `<button class="sw ${cur === c ? "on" : ""}" data-c="${c}" title="${n}" style="--sw:${c}"></button>`).join("")}
+    <button class="sw none ${cur === "none" ? "on" : ""}" data-c="none" title="Nessun colore">∅</button></div>`;
+}
+let colorOpen = -1;
 function renderDashboard() {
   const ranges = [[60, "1 min"], [300, "5 min"], [900, "15 min"], [3600, "1 ora"]];
   let html = `<div class="toolbar">Grafici: <span class="seg" id="ranges">${ranges.map(([s, l]) => `<button data-r="${s}" class="${s === dashRange ? "on" : ""}">${l}</button>`).join("")}</span>
@@ -416,10 +472,12 @@ function renderDashboard() {
   } else {
     html += `<div class="tiles" id="tiles">` + pins.map((p, i) => {
       const m = metaById.get(p.id), h = m && hwById.get(m.hw);
-      return `<div class="tile" draggable="true" data-i="${i}" data-id="${esc(p.id)}">
+      const col = tileColor(p, h);
+      return `<div class="tile${p.chart ? " wide" : ""}${col ? " tinted" : ""}" draggable="true" data-i="${i}" data-id="${esc(p.id)}"${col ? ` style="--tint:${col}"` : ""}>
         <div class="th"><div class="names"><div class="name" title="${esc(m?.name ?? p.id)}">${esc(m?.name ?? "Sensore non disponibile")}</div>
           <div class="hwname">${esc(h ? `${h.name} · ${CAT_LABEL.get(m.category) ?? m.category}` : "non rilevato in questo momento")}</div></div>
-          <div class="acts"><button class="icon t-chart ${p.chart ? "on" : ""}" title="Grafico sì/no">${CHART_SVG}</button><button class="icon t-del" title="Togli dalla dashboard">✕</button></div></div>
+          <div class="acts"><button class="icon t-color" title="Colore del riquadro"><span class="dot"></span></button><button class="icon t-chart ${p.chart ? "on" : ""}" title="Grafico sì/no">${CHART_SVG}</button><button class="icon t-del" title="Togli dalla dashboard">✕</button></div></div>
+        ${colorOpen === i ? colorMenu(p) : ""}
         <div class="big"></div><div class="mm"></div>
         ${p.chart ? `<div class="chart"><canvas></canvas></div>` : ""}</div>`;
     }).join("") + `</div>`;
@@ -449,7 +507,13 @@ function bindTiles() {
     const tile = e.target.closest(".tile");
     if (!tile) return;
     const i = Number(tile.dataset.i);
-    if (e.target.closest(".t-del")) { pins.splice(i, 1); }
+    const sw = e.target.closest(".sw");
+    if (e.target.closest(".t-color")) { colorOpen = colorOpen === i ? -1 : i; renderView(); return; }
+    if (sw) {
+      if (sw.dataset.c === "auto") delete pins[i].color; else pins[i].color = sw.dataset.c;
+      colorOpen = -1;
+    }
+    else if (e.target.closest(".t-del")) { pins.splice(i, 1); colorOpen = -1; }
     else if (e.target.closest(".t-chart")) { pins[i].chart = !pins[i].chart; }
     else return;
     store.set("mct-pins", pins);
@@ -503,11 +567,6 @@ function suggestPins() {
 }
 
 // ----- registrazione
-function logIds() {
-  if (logSel.mode === "dashboard") return pins.map((p) => p.id).filter((id) => idx.has(id));
-  if (logSel.mode === "all") return catalog.sensors.map((s) => s.id);
-  return logSel.ids.filter((id) => idx.has(id));
-}
 function renderLog() {
   const active = last?.log?.active;
   view.innerHTML = `<div class="recgrid">
@@ -527,54 +586,17 @@ function renderLog() {
         o va in schermata blu, il file resta leggibile e si perdono al massimo gli ultimi secondi.
         Lo storico dei grafici in memoria copre l'ultima ora anche senza registrazione.</p>
     </section>
-    <section class="card"><div class="card-head"><h2>Sensori da registrare</h2><span class="spacer"></span><span class="src" id="log-count"></span></div>
-      <div class="radio">
-        <label><input type="radio" name="lm" value="dashboard" ${logSel.mode === "dashboard" ? "checked" : ""} ${active ? "disabled" : ""}> Quelli della dashboard (${pins.length})</label>
-        <label><input type="radio" name="lm" value="all" ${logSel.mode === "all" ? "checked" : ""} ${active ? "disabled" : ""}> Tutti i sensori (${catalog.sensors.length})</label>
-        <label><input type="radio" name="lm" value="custom" ${logSel.mode === "custom" ? "checked" : ""} ${active ? "disabled" : ""}> Scelta personalizzata</label>
-      </div>
-      <div id="picker-box"></div>
+    <section class="card"><div class="card-head"><h2>Cosa viene registrato</h2><span class="spacer"></span><span class="src">${catalog.sensors.length} sensori</span></div>
+      <p class="help">Vengono registrati <b>sempre tutti i sensori</b> di tutte le schede, non solo quelli della dashboard,
+        più i processi che in quel momento usano più CPU. Se durante la registrazione compaiono nuovi sensori
+        (per esempio carichi un modello LLM) la registrazione prosegue in un nuovo file <code>_parte2</code> che li comprende.</p>
+      <p class="help">Accanto a ogni CSV c'è un file <code>_info.txt</code> con il modello di PC, l'hardware rilevato e la descrizione
+        di ogni colonna. Per far analizzare un problema a Claude basta allegare entrambi i file.</p>
     </section></div>`;
-  view.querySelectorAll('input[name="lm"]').forEach((r) => r.addEventListener("change", () => {
-    logSel.mode = r.value; store.set("mct-logsel", logSel); renderLog(); updateLogStatus();
-  }));
   $("log-every").addEventListener("change", (e) => { logSel.every = Number(e.target.value); store.set("mct-logsel", logSel); });
   $("log-open").addEventListener("click", () => api.invoke("open_log_folder").catch((e) => ($("log-err").textContent = e)));
   $("log-toggle").addEventListener("click", toggleLog);
-  if (logSel.mode === "custom") renderPicker(active);
-  $("log-count").textContent = `${logIds().length} selezionati`;
   updateLogStatus();
-}
-
-function renderPicker(disabled) {
-  const sel = new Set(logSel.ids);
-  let html = `<input type="search" id="pick-q" placeholder="Cerca un sensore…"><div class="picker" id="picker">`;
-  for (const t of TABS.filter((t) => t.kind)) {
-    for (const h of hwOfKind(t.kind)) {
-      html += `<div class="ph" data-hw="${esc(h.id)}"><input type="checkbox" class="pick-hw" ${disabled ? "disabled" : ""}> ${esc(t.label)} · ${esc(h.name)}</div>`;
-      for (const s of sensorsOf(h.id)) {
-        html += `<label data-q="${esc((h.name + " " + s.name + " " + (CAT_LABEL.get(s.category) ?? "")).toLowerCase())}"><input type="checkbox" value="${esc(s.id)}" ${sel.has(s.id) ? "checked" : ""} ${disabled ? "disabled" : ""}>${esc(s.name)}<span>${esc(CAT_LABEL.get(s.category) ?? s.category)}</span></label>`;
-      }
-    }
-  }
-  $("picker-box").innerHTML = html + `</div>`;
-  const picker = $("picker");
-  picker.addEventListener("change", (e) => {
-    if (e.target.classList.contains("pick-hw")) {
-      const hw = e.target.closest(".ph").dataset.hw;
-      for (const s of sensorsOf(hw)) e.target.checked ? sel.add(s.id) : sel.delete(s.id);
-      picker.querySelectorAll("label input").forEach((c) => (c.checked = sel.has(c.value)));
-    } else if (e.target.value) {
-      e.target.checked ? sel.add(e.target.value) : sel.delete(e.target.value);
-    }
-    logSel.ids = [...sel];
-    store.set("mct-logsel", logSel);
-    $("log-count").textContent = `${logIds().length} selezionati`;
-  });
-  $("pick-q").addEventListener("input", (e) => {
-    const q = e.target.value.toLowerCase().trim();
-    picker.querySelectorAll("label").forEach((l) => (l.hidden = q && !l.dataset.q.includes(q)));
-  });
 }
 
 async function toggleLog() {
@@ -583,9 +605,7 @@ async function toggleLog() {
     if (last?.log?.active) {
       await api.invoke("stop_log");
     } else {
-      const ids = logIds();
-      if (!ids.length) { $("log-err").textContent = "Scegli almeno un sensore da registrare."; return; }
-      await api.invoke("start_log", { ids, every: logSel.every });
+      await api.invoke("start_log", { every: logSel.every });
     }
   } catch (e) {
     $("log-err").textContent = String(e);
@@ -625,6 +645,128 @@ function updateRecBadge(l) {
   } else recStart = null;
 }
 $("rec-badge").addEventListener("click", () => setTab("log"));
+
+// ----- impostazioni: aggiornamenti e backup
+let update = { state: "idle", info: null, error: null, progress: null };
+
+async function checkUpdate(silent) {
+  update = { ...update, state: "checking", error: null };
+  if (activeTab === "settings") renderUpdateBox();
+  try {
+    update.info = await api.invoke("check_update");
+    update.state = update.info.available ? "available" : "uptodate";
+  } catch (e) {
+    update.state = "error";
+    update.error = String(e);
+    if (silent) console.warn("Controllo aggiornamenti:", e);
+  }
+  $("upd-badge").hidden = update.state !== "available";
+  if (update.state === "available") $("upd-badge").textContent = `Aggiornamento ${update.info.version}`;
+  if (activeTab === "settings") renderUpdateBox();
+}
+
+async function installUpdate() {
+  update.state = "installing";
+  update.progress = null;
+  renderUpdateBox();
+  try {
+    await api.invoke("install_update"); // al termine l'app si riavvia da sola
+  } catch (e) {
+    update.state = "error";
+    update.error = String(e);
+    renderUpdateBox();
+  }
+}
+
+function renderUpdateBox() {
+  const box = $("upd-box");
+  if (!box) return;
+  const i = update.info;
+  const auto = store.get("mct-autoupdate", true);
+  let status = "";
+  switch (update.state) {
+    case "checking": status = "Controllo in corso…"; break;
+    case "uptodate": status = `<span style="color:var(--good)">●</span> Hai l'ultima versione.`; break;
+    case "available": status = `<b>È disponibile la versione ${esc(i.version)}.</b>${i.notes ? `<p class="help">${esc(i.notes)}</p>` : ""}`; break;
+    case "installing": {
+      const p = update.progress;
+      status = p?.total ? `Scaricamento ${nf((p.downloaded / p.total) * 100, 0)}%… poi l'app si riavvia.` : "Scaricamento e installazione…";
+      break;
+    }
+    case "error": status = `<span class="err">Controllo non riuscito: ${esc(update.error)}</span>`; break;
+    default: status = "Non ancora controllato.";
+  }
+  box.innerHTML = `<div class="stat"><span>Versione installata</span><b id="app-ver">${esc(i?.current ?? appVersion ?? "")}</b><span>Stato</span><b>${status}</b></div>
+    <div class="row-btns">
+      <button id="upd-check" ${update.state === "checking" || update.state === "installing" ? "disabled" : ""}>Controlla ora</button>
+      ${update.state === "available" ? '<button class="primary" id="upd-install">Aggiorna ora</button>' : ""}
+      <label class="ctl"><input type="checkbox" id="upd-auto" ${auto ? "checked" : ""}> Controlla all'avvio</label>
+    </div>
+    <p class="help">Gli aggiornamenti arrivano dalle release del repository GitHub del progetto e sono firmati:
+      l'app installa solo pacchetti firmati con la chiave del progetto. Le impostazioni e la dashboard restano invariate.</p>`;
+  $("upd-check").addEventListener("click", () => checkUpdate(false));
+  $("upd-install")?.addEventListener("click", installUpdate);
+  $("upd-auto").addEventListener("change", (e) => store.set("mct-autoupdate", e.target.checked));
+}
+
+function renderSettings() {
+  view.innerHTML = `<section class="card"><div class="card-head"><h2>Aggiornamenti</h2></div><div id="upd-box"></div></section>
+    <section class="card"><div class="card-head"><h2>Backup della dashboard</h2></div>
+      <p class="help">Dashboard, sensori scelti, impostazioni della registrazione e tema vengono salvati su file a ogni modifica.
+        Ogni 10 minuti, se qualcosa è cambiato, l'app tiene anche una copia di backup (le ultime 30).
+        Puoi ripristinarne una, oppure esportare la configurazione su file e importarla su un altro PC.</p>
+      <div class="row-btns" style="margin-bottom:12px">
+        <button id="bk-now">Crea un backup adesso</button>
+        <button id="bk-export">Esporta su file</button>
+        <button id="bk-import">Importa da file</button>
+        <input type="file" id="bk-file" accept=".json,application/json" hidden>
+      </div>
+      <div class="err" id="bk-msg"></div>
+      <table class="procs" id="bk-list"></table>
+    </section>`;
+  renderUpdateBox();
+  loadBackups();
+  const msg = (t, ok) => { const m = $("bk-msg"); m.style.color = ok ? "var(--good)" : "var(--critical)"; m.textContent = t; };
+  $("bk-now").addEventListener("click", async () => {
+    try { await saveSettings(); await api.invoke("backup_now"); msg("Backup creato.", true); loadBackups(); } catch (e) { msg(String(e)); }
+  });
+  $("bk-export").addEventListener("click", async () => {
+    try { const p = await api.invoke("settings_export", { json: settingsJson() }); msg(`Esportato in ${p}`, true); } catch (e) { msg(String(e)); }
+  });
+  $("bk-import").addEventListener("click", () => $("bk-file").click());
+  $("bk-file").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const obj = JSON.parse(await f.text());
+      if (!SETTINGS_KEYS.some((k) => k in obj)) throw new Error("Il file non contiene una configurazione di MonitoringCraftTool");
+      await api.invoke("backup_now");
+      applySettings(obj, true);
+      setTab("settings");
+      msg(`Importato: ${(obj["mct-pins"] ?? []).length} sensori in dashboard.`, true);
+    } catch (err) { msg(String(err.message ?? err)); }
+  });
+}
+
+async function loadBackups() {
+  const t = $("bk-list");
+  if (!t) return;
+  const list = await api.invoke("backups_list");
+  t.innerHTML = list.length
+    ? `<tr><th>Backup</th><th class="num">Sensori in dashboard</th><th></th></tr>` +
+      list.map((b) => `<tr><td>${esc(b.date)}</td><td class="num">${b.pins}</td>
+        <td class="num"><button class="bk-restore" data-name="${esc(b.name)}">Ripristina</button></td></tr>`).join("")
+    : `<tr><td class="help">Ancora nessun backup: il primo viene creato alla prossima modifica della dashboard.</td></tr>`;
+  t.querySelectorAll(".bk-restore").forEach((b) => b.addEventListener("click", async () => {
+    if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = "Conferma ripristino"; b.classList.add("primary"); return; }
+    try {
+      const obj = JSON.parse(await api.invoke("backup_read", { name: b.dataset.name }));
+      await api.invoke("backup_now");
+      applySettings(obj, true);
+      setTab("dashboard");
+    } catch (e) { const m = $("bk-msg"); if (m) m.textContent = String(e); }
+  }));
+}
 
 // ------------------------------------------------------------------ grafici (canvas)
 function niceStep(range, ticks) {
@@ -745,7 +887,19 @@ $("interval").addEventListener("change", (e) => {
 });
 window.addEventListener("resize", () => charts.forEach((c) => drawChart(c.canvas, c.id)));
 
+let appVersion = null;
+$("upd-badge").addEventListener("click", () => setTab("settings"));
+
 (async function start() {
+  // impostazioni salvate su file (piu' affidabili del solo archivio del browser)
+  try {
+    const saved = await api.invoke("settings_load");
+    if (saved) applySettings(JSON.parse(saved), false);
+    else saveSettings();
+  } catch (e) { console.error("Caricamento impostazioni:", e); }
+  appVersion = await api.invoke("app_version").catch(() => null);
+  api.listen("update-progress", (ev) => { update.progress = ev.payload; renderUpdateBox(); });
+  if (store.get("mct-autoupdate", true)) setTimeout(() => checkUpdate(true), 4000);
   const info = await api.invoke("system_info");
   $("sysline").textContent = `${info.hostname} · ${info.os} · ${info.cpu_model} (${info.cores_physical ?? "?"} core / ${info.cores_logical} thread) · RAM ${fmtS(info.ram_total / 1024 ** 3, "GB")}`;
   await api.invoke("set_interval", { ms: intervalMs });

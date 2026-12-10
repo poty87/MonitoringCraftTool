@@ -1,7 +1,7 @@
 <#
   MonitoringCraftTool - installazione e avvio di LibreHardwareMonitor (LHM)
 
-  -Mode Install    scarica l'ultima versione di LHM, la configura (web server sulla porta 8085,
+  -Mode Install    (se manca, o con -Force) scarica l'ultima versione di LHM, la configura (web server sulla porta 8085,
                    avvio ridotto a icona nella barra) e crea un'attivita' pianificata che lo avvia
                    con privilegi elevati a ogni accesso, senza richieste UAC. Richiede amministratore.
   -Mode Start      avvia LHM se e' installato e non e' gia' attivo.
@@ -9,7 +9,11 @@
 
   Registro: %ProgramData%\MonitoringCraftTool\setup-lhm.log
 #>
-param([ValidateSet('Install', 'Start', 'Uninstall')][string]$Mode = 'Install')
+param(
+    [ValidateSet('Install', 'Start', 'Uninstall')][string]$Mode = 'Install',
+    # Con -Force riscarica LHM anche se e' gia' installato (pulsante "Reinstalla" dell'app)
+    [switch]$Force
+)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -123,6 +127,16 @@ try {
         'Install' {
             if (-not (Test-Admin)) { throw 'Servono i privilegi di amministratore' }
             Log '=== Installazione LibreHardwareMonitor ==='
+            $existing = Get-LhmExe
+            if ($existing -and -not $Force) {
+                # Aggiornamento dell'app: LHM c'e' gia', si controllano solo configurazione e avvio.
+                Log "Gia' installato in $($existing.DirectoryName): controllo configurazione e avvio"
+                Set-LhmConfig $existing.DirectoryName
+                Register-LhmTask $existing.FullName
+                [void](Start-Lhm)
+                Log '=== Fine ==='
+                exit 0
+            }
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
             $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest' -Headers @{ 'User-Agent' = 'MonitoringCraftTool' }
             $zips = @($rel.assets | Where-Object { $_.name -like '*.zip' -and $_.name -notmatch 'MonitorLib' })

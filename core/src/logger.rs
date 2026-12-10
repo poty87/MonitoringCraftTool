@@ -41,17 +41,19 @@ pub struct LogStatus {
 }
 
 impl Logger {
-    pub fn start(dir: &Path, columns: Vec<LogColumn>) -> std::io::Result<Self> {
+    /// Crea `dir/<name>.csv`. L'ultima colonna e' testuale ("Note"): l'app ci scrive
+    /// i processi che usano piu' CPU, utili per capire cosa girava durante un problema.
+    pub fn start(dir: &Path, name: &str, columns: Vec<LogColumn>) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir)?;
         let started = chrono::Local::now();
-        let path = dir.join(format!("MCT_{}.csv", started.format("%Y-%m-%d_%H-%M-%S")));
+        let path = dir.join(format!("{name}.csv"));
         let mut file = OpenOptions::new().create_new(true).write(true).open(&path)?;
         let mut header = String::from("\u{FEFF}Data e ora");
         for c in &columns {
             header.push(';');
             header.push_str(&csv_escape(&c.label));
         }
-        header.push_str("\r\n");
+        header.push_str(";Processi principali (CPU %)\r\n");
         file.write_all(header.as_bytes())?;
         file.sync_all()?;
         Ok(Self {
@@ -71,7 +73,8 @@ impl Logger {
     }
 
     /// `lookup` restituisce il valore attuale di un sensore (None = non disponibile).
-    pub fn write_row(&mut self, t_ms: i64, lookup: impl Fn(&str) -> Option<f64>) -> std::io::Result<()> {
+    /// `note` finisce nell'ultima colonna (testo libero).
+    pub fn write_row(&mut self, t_ms: i64, lookup: impl Fn(&str) -> Option<f64>, note: &str) -> std::io::Result<()> {
         let ts = chrono::DateTime::from_timestamp_millis(t_ms)
             .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
             .unwrap_or_default();
@@ -79,9 +82,13 @@ impl Logger {
         for c in &self.columns {
             line.push(';');
             if let Some(v) = lookup(&c.id) {
-                line.push_str(&fmt_num(v).replace('.', ","));
+                if v.is_finite() {
+                    line.push_str(&fmt_num(v).replace('.', ","));
+                }
             }
         }
+        line.push(';');
+        line.push_str(&csv_escape(note));
         line.push_str("\r\n");
         self.file.write_all(line.as_bytes())?; // una sola scrittura per riga
         self.rows += 1;
@@ -91,6 +98,10 @@ impl Logger {
             self.last_sync = Instant::now();
         }
         Ok(())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn stop(self) -> std::io::Result<PathBuf> {
@@ -141,15 +152,15 @@ mod tests {
             LogColumn { id: "a".into(), label: "CPU Package [°C]".into() },
             LogColumn { id: "b".into(), label: "Vcore; \"x\" [V]".into() },
         ];
-        let mut l = Logger::start(&dir, cols).unwrap();
-        l.write_row(1_700_000_000_000, |id| if id == "a" { Some(52.25) } else { None }).unwrap();
-        l.write_row(1_700_000_001_000, |_| Some(1.248)).unwrap();
+        let mut l = Logger::start(&dir, "MCT_test", cols).unwrap();
+        l.write_row(1_700_000_000_000, |id| if id == "a" { Some(52.25) } else { None }, "chrome 12").unwrap();
+        l.write_row(1_700_000_001_000, |_| Some(1.248), "a; b").unwrap();
         let p = l.stop().unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
         let lines: Vec<_> = text.trim_start_matches('\u{FEFF}').lines().collect();
-        assert_eq!(lines[0], "Data e ora;CPU Package [°C];\"Vcore; \"\"x\"\" [V]\"");
-        assert!(lines[1].ends_with(";52,25;"));
-        assert!(lines[2].ends_with(";1,248;1,248"));
+        assert_eq!(lines[0], "Data e ora;CPU Package [°C];\"Vcore; \"\"x\"\" [V]\";Processi principali (CPU %)");
+        assert!(lines[1].ends_with(";52,25;;chrome 12"));
+        assert!(lines[2].ends_with(";1,248;1,248;\"a; b\""));
         std::fs::remove_dir_all(dir).ok();
     }
 }

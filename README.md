@@ -8,10 +8,17 @@ tutto ciò che oggi richiede Gestione attività, MSI Afterburner e HWiNFO.
   carico, consumi, correnti, ventole, dati, velocità…, con valore attuale, minimo e massimo.
 - **Dashboard personalizzabile**: premi ☆ accanto a un sensore per aggiungerlo.
   Ogni riquadro può mostrare il grafico (1 min, 5 min, 15 min, 1 ora) e si riordina trascinandolo.
+  Senza grafico il riquadro diventa piccolo. I riquadri sono colorati in modo tenue in base al componente
+  (CPU blu, GPU verde, memoria viola, scheda madre arancio, dischi giallo, rete turchese, LLM rosa);
+  il pallino nel riquadro permette di scegliere un altro colore o nessuno.
 - **Grafici storici**: l'app tiene in memoria l'ultima ora di tutti i sensori. Il pulsante
   con la linea accanto a un sensore apre il suo grafico direttamente nella scheda.
-- **Registrazione su file**: scheda *Registrazione* → scegli i sensori (quelli della dashboard,
-  tutti, o una selezione) e premi *Avvia*. Vedi sotto come è protetta dai crash.
+- **Registrazione su file**: scheda *Registrazione* → *Avvia*. Registra sempre tutti i sensori,
+  non solo quelli della dashboard. Vedi sotto come è protetta dai crash.
+- **Backup della dashboard**: dashboard e impostazioni sono salvate su file a ogni modifica, con copie di
+  backup automatiche (le ultime 30) ripristinabili dalla scheda *Impostazioni*, più esporta/importa su file.
+- **Aggiornamenti dall'app**: all'avvio l'app controlla se su GitHub c'è una versione nuova e la installa
+  con un clic. I pacchetti sono firmati e l'app rifiuta quelli non firmati con la chiave del progetto.
 - **Scheda LLM**: modelli caricati in Ollama, LM Studio o llama.cpp, con memoria occupata in VRAM e RAM,
   contesto, quantizzazione e consumo del processo. Per llama.cpp l'app trova da sola ogni `llama-server`
   in esecuzione (anche quelli avviati da Unsloth Studio o da agent) e mostra per l'ultima richiesta:
@@ -56,6 +63,10 @@ Requisiti: [Rust](https://rustup.rs), Microsoft C++ Build Tools ("Sviluppo di ap
   viene forzato fisicamente sul disco (fsync). In caso di blocco del PC o schermata blu si perdono al massimo
   gli ultimi secondi e, nel caso peggiore, resta a metà solo l'ultima riga: il resto del file è leggibile.
 - Si può scrivere una riga a ogni campione oppure ogni 2, 5, 10 o 60 campioni.
+- Ogni riga contiene tutti i sensori più i processi che usano più CPU. Se compaiono sensori nuovi
+  (per esempio un modello LLM caricato) si continua in `MCT_data_ora_parte2.csv`, che li comprende.
+- Accanto al CSV c'è `MCT_data_ora_info.txt`: PC, hardware rilevato e descrizione di ogni colonna.
+  Per far analizzare un problema a Claude basta allegare i due file.
 
 ## Impatto sulle prestazioni
 
@@ -79,7 +90,15 @@ ui/            interfaccia (index.html, style.css, app.js)
   demo.js      dati finti: aprendo ui/index.html in un browser si vede l'interfaccia senza compilare
 ```
 
-Le impostazioni dell'interfaccia (dashboard, scheda aperta, tema) restano salvate tra un avvio e l'altro.
+Le impostazioni dell'interfaccia (dashboard, scheda aperta, tema) restano salvate tra un avvio e l'altro,
+in `%APPDATA%\com.monitoringcrafttool.app\settings.json`, con i backup nella sottocartella `backups`.
+
+## Firma degli aggiornamenti (una volta sola)
+
+`configura-aggiornamenti.bat` crea la chiave che firma gli aggiornamenti, la salva nei secret del repository
+(`TAURI_SIGNING_PRIVATE_KEY` e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) e scrive la chiave pubblica in
+`chiave-pubblica-aggiornamenti.txt`, da copiare in `plugins.updater.pubkey` di `src-tauri/tauri.conf.json`.
+La chiave privata resta in `%USERPROFILE%\.tauri`: se va persa, le versioni installate non si aggiornano più da sole.
 
 ## Licenza
 

@@ -136,9 +136,20 @@ table.sensors tr.chartrow td { padding: 4px 8px 10px; border-top: 0; }
 .status.crit { color: var(--critical); }
 
 /* ----- dashboard */
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
-.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; min-width: 0; display: flex; flex-direction: column; }
+/* Griglia a celle: un riquadro senza grafico occupa 1 cella, uno con grafico 2x2.
+   "dense" riempie i buchi, cosi' i riquadri piccoli si affiancano invece di lasciare spazio vuoto. */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); grid-auto-rows: 108px; grid-auto-flow: row dense; gap: 14px; }
+.tile.wide { grid-column: span 2; grid-row: span 2; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .tile.dragging { opacity: .4; }
+.tile.tinted { background: color-mix(in srgb, var(--tint) 13%, var(--surface-1)); border-color: color-mix(in srgb, var(--tint) 45%, var(--border)); }
+:root[data-theme="light"] .tile.tinted { background: color-mix(in srgb, var(--tint) 10%, var(--surface-1)); }
+.tile .t-color .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--tint, transparent); border: 1.5px solid var(--text-secondary); }
+.tile { position: relative; }
+.tile .cmenu { position: absolute; top: 38px; left: 10px; right: 10px; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.tile .cmenu .sw { width: 20px; height: 20px; padding: 0; border-radius: 50%; background: var(--sw); border: 2px solid transparent; font-size: 11px; line-height: 16px; color: var(--text-secondary); }
+.tile .cmenu .sw.auto, .tile .cmenu .sw.none { background: var(--surface-2, transparent); border-color: var(--border); }
+.tile .cmenu .sw.on { border-color: var(--text-primary, #fff); }
 .tile.over { outline: 2px dashed var(--accent); outline-offset: 2px; }
 .tile .th { display: flex; align-items: flex-start; gap: 6px; cursor: grab; }
 .tile .names { flex: 1; min-width: 0; }
@@ -147,7 +158,7 @@ table.sensors tr.chartrow td { padding: 4px 8px 10px; border-top: 0; }
 .tile .big { font-size: 28px; font-weight: 600; margin-top: 4px; white-space: nowrap; }
 .tile .big small { font-size: 14px; font-weight: 400; color: var(--text-secondary); margin-left: 4px; }
 .tile .mm { font-size: 11px; color: var(--text-secondary); }
-.tile .chart { height: 110px; margin-top: 8px; }
+.tile .chart { flex: 1; min-height: 0; margin-top: 8px; }
 .tile .acts { display: flex; opacity: .35; transition: opacity .15s; }
 .tile:hover .acts { opacity: 1; }
 canvas { display: block; width: 100%; height: 100%; }
@@ -201,3 +212,10 @@ button.icon.chart-btn.on, button.icon.t-chart.on { color: var(--accent); }
 .req b { font-weight: 500; }
 .live { font-size: 11px; color: var(--good); font-weight: 600; }
 .live::before { content: "● "; animation: blink 1.2s infinite; }
+
+.upd-badge { color: #fff; background: var(--accent); border-color: var(--accent); font-weight: 600; font-size: 12px; }
+.upd-badge:hover { background: var(--accent); filter: brightness(1.1); }
+button[disabled] { opacity: .5; cursor: default; }
+/* Riquadri piccoli: i pulsanti compaiono solo al passaggio del mouse, cosi' il nome resta leggibile. */
+.tile:not(.wide) .acts { position: absolute; top: 8px; right: 8px; opacity: 0; background: var(--surface-2); border-radius: 6px; }
+.tile:not(.wide):hover .acts, .tile:not(.wide):focus-within .acts { opacity: 1; }

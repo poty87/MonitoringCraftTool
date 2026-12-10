@@ -158,12 +158,21 @@
         }
         case "set_interval": interval = a.ms; if (tickFn) { clearInterval(timer); timer = setInterval(tickFn, interval); } return;
         case "reset_minmax": minmax.clear(); return;
-        case "start_log": log = { path: "C:\\Users\\poty\\Documents\\MonitoringCraftTool\\Registrazioni\\MCT_demo.csv", rows: 0, bytes: 200, columns: a.ids.length, started: new Date().toLocaleString("it-IT") }; return log;
+        case "start_log": log = { path: "C:\\Users\\poty\\Documents\\MonitoringCraftTool\\Registrazioni\\MCT_demo.csv", rows: 0, bytes: 200, columns: catalog.sensors.length, started: new Date().toLocaleString("it-IT") }; return log;
         case "stop_log": { const p = log?.path; log = null; return p; }
         case "log_folder": return "C:\\Users\\poty\\Documents\\MonitoringCraftTool\\Registrazioni";
         case "open_log_folder": return;
         case "lhm_info": return { supported: false, installed: false, folder: "", log_tail: [] };
         case "lhm_install": case "lhm_start": return;
+        case "settings_load": return localStorage.getItem("demo-settings");
+        case "settings_save": localStorage.setItem("demo-settings", a.json); return;
+        case "backups_list": return [{ name: "dashboard_2026-12-10_10-40-00.json", date: "10/12/2026 10:40", pins: 9, bytes: 900 }, { name: "dashboard_2026-12-09_18-02-11.json", date: "09/12/2026 18:02", pins: 6, bytes: 700 }];
+        case "backup_read": return JSON.stringify({ "mct-pins": [] });
+        case "backup_now": return;
+        case "settings_export": return "C:\\Users\\poty\\Documents\\MonitoringCraftTool\\Backup\\MonitoringCraftTool_dashboard_demo.json";
+        case "app_version": return "0.5.0";
+        case "check_update": return { current: "0.5.0", available: true, version: "0.5.1", notes: "Esempio di note di rilascio.", date: null };
+        case "install_update": throw "Non disponibile nella modalità dimostrativa";
       }
     },
     async listen(ev, fn) {
