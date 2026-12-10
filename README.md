@@ -44,7 +44,9 @@ Requisiti: [Rust](https://rustup.rs), Microsoft C++ Build Tools ("Sviluppo di ap
 
 - `avvia.bat`: compila e avvia l'app (la prima volta richiede qualche minuto).
 - `crea-installer.bat`: crea l'installer in `target\release\bundle\nsis`.
-- Su GitHub, ogni tag `v*` (es. `v0.3.0`) compila l'installer e lo pubblica nelle Releases (`.github/workflows/release.yml`).
+- Su GitHub: ogni pull request viene compilata e testata su Windows (`ci.yml`). A ogni push su `main`, se la versione in
+  `src-tauri/tauri.conf.json` è nuova, GitHub compila l'installer e lo pubblica nelle Releases (`release.yml`).
+  Per pubblicare una nuova versione basta quindi aumentare il numero di versione.
 
 ## Registrazione resistente ai crash
 

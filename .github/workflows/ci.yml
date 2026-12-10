@@ -1,0 +1,16 @@
+# Test e compilazione su Windows per ogni pull request.
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p mct-core
+      - run: cargo build -p monitoring-craft-tool
