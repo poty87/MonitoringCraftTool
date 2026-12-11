@@ -109,7 +109,7 @@ function Register-Tasks {
     # Gli utenti possono scrivere la frequenza scelta; lo script la controlla prima di usarla.
     try {
         $acl = Get-Acl $Root
-        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule('*S-1-5-32-545', 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')), 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
         $acl.AddAccessRule($rule)
         Set-Acl -Path $Root -AclObject $acl
     } catch { Log "ACL: $($_.Exception.Message)" }

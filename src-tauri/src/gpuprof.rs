@@ -251,6 +251,12 @@ fn apply_now(req: &Request) -> Result<String, String> {
         }
     }
     let nv = mct_core::nvapi::NvApi::new()?;
+    // Prima le memorie: SetPstates20 riporta la curva tensione/frequenza a quella di fabbrica,
+    // quindi la curva si scrive dopo.
+    let mem_note = req.mem_khz.map(|m| match nv.set_mem_delta(0, m) {
+        Ok(k) => format!(", memorie {:+} MHz", k / 1000),
+        Err(e) => format!(", memorie non applicate ({e})"),
+    });
     let mut msg = match &req.punti {
         Some(p) => {
             let n = nv.apply_curve(0, p)?;
@@ -267,10 +273,15 @@ fn apply_now(req: &Request) -> Result<String, String> {
             Err(e) => msg.push_str(&format!(", limite di potenza non applicato ({e})")),
         }
     }
-    if let Some(m) = req.mem_khz {
-        match nv.set_mem_delta(0, m) {
-            Ok(k) => msg.push_str(&format!(", memorie {:+} MHz", k / 1000)),
-            Err(e) => msg.push_str(&format!(", memorie non applicate ({e})")),
+    if let Some(m) = mem_note {
+        msg.push_str(&m);
+    }
+    // Verifica finale: la curva deve essere ancora quella scritta.
+    if let Some(p) = &req.punti {
+        let back = nv.read_curve(0)?;
+        let wrong = back.points.iter().filter(|q| p.iter().any(|t| t.0.abs_diff(q.uv) <= 1000 && t.1 != q.delta_raw)).count();
+        if wrong > 0 {
+            return Err(format!("Dopo l'applicazione {wrong} punti della curva non corrispondono: riprova o usa la curva di fabbrica"));
         }
     }
     Ok(msg)
