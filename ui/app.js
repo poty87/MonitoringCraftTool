@@ -1073,7 +1073,7 @@ function renderProfiles() {
         <label>Confronta con <select id="vf-ab"></select></label></div>
       <canvas id="vf-chart" class="vf-chart" width="900" height="320"></canvas>
       <div class="help" id="vf-info"></div>
-      <p class="help">Il grafico confronta la curva attiva nel driver con quella di un profilo di Afterburner.</p>
+      <p class="help">Il grafico confronta la curva attiva nel driver con quella di un profilo: i tuoi profili, la curva di fabbrica o quelli trovati in Afterburner.</p>
     </section>`;
   buildRegTabs();
   const say = (id, t, ok) => { const m = $(id); m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; };
@@ -1185,6 +1185,7 @@ async function openGpEditor(prof) {
     try {
       const factory = await api.invoke("gpu_factory_curve");
       vfInfo = { ...(vfInfo ?? { nvml: {}, ab_profiles: [] }), factory };
+      fillVfSelect();
       window.gpSay?.("", true);
     } catch (e) { window.gpSay?.(`Curva di fabbrica non disponibile: ${e}`, false); return; }
   }
@@ -1238,6 +1239,7 @@ function initGpEditor() {
   $("gp-save-apply").addEventListener("click", () => save(true));
 }
 function renderGpuProfiles() {
+  if (vfInfo) { fillVfSelect(); drawVf(); }
   const box = $("gp-btns"); if (!box) return;
   const items = [{ nome: "", label: "Curva di fabbrica", sub: "" }, ...gpCfg.profili.map((p) => ({ nome: p.nome, label: p.nome,
     sub: `${Math.round(p.max_mhz)} MHz a ${Math.round(p.max_mv)} mV${p.power_limit ? ` · PL ${p.power_limit}%` : ""}${p.mem_offset ? ` · mem ${p.mem_offset > 0 ? "+" : ""}${p.mem_offset}` : ""}` }))];
@@ -1391,10 +1393,10 @@ function updateFansLive(s) {
 }
 
 // ------------------------------------------------------------------ curva GPU
-let vfInfo = null;
+let vfInfo = null, vfPicked = false;
 function initVf() {
   $("vf-read").addEventListener("click", readVf);
-  $("vf-ab").addEventListener("change", drawVf);
+  $("vf-ab").addEventListener("change", () => { vfPicked = true; drawVf(); });
   if (vfInfo) { fillVfSelect(); drawVf(); } else readVf();
 }
 async function readVf() {
@@ -1402,11 +1404,38 @@ async function readVf() {
   vfInfo = await api.invoke("gpu_curve_info").catch((e) => ({ curve_error: String(e), nvml: {}, ab_profiles: [] }));
   fillVfSelect(); drawVf();
 }
+// Menu "Confronta con": i profili dell'app (curva effettiva = fabbrica + scostamenti, resa non
+// decrescente come fa il driver), la curva di fabbrica e i profili trovati in Afterburner.
 function fillVfSelect() {
   const sel = $("vf-ab"); if (!sel) return;
-  const name = (n) => n === "Startup" ? "Afterburner: profilo all'avvio" : n === "Defaults" ? "Afterburner: curva di fabbrica" : `Afterburner: ${n.replace("Profile", "Profilo ")}`;
-  sel.innerHTML = `<option value="">nessun profilo</option>` + (vfInfo?.ab_profiles ?? []).map((p, i) =>
-    `<option value="${i}" ${p.name === "Startup" ? "selected" : ""}>${esc(name(p.name))} (${Math.round(p.max_mhz)} MHz a ${Math.round(p.max_mv)} mV${p.power_limit ? `, PL ${p.power_limit}%` : ""})</option>`).join("");
+  const prev = sel.value;
+  const abName = (n) => n === "Startup" ? "profilo all'avvio" : n === "Defaults" ? "curva di fabbrica" : n.replace("Profile", "Profilo ");
+  const info = (mhz, mv, pl) => `${Math.round(mhz)} MHz a ${Math.round(mv)} mV${pl ? `, PL ${pl}%` : ""}`;
+  const app = baseCurve().length ? gpCfg.profili.map((p) => `<option value="p:${esc(p.nome)}">${esc(p.nome)} (${info(p.max_mhz, p.max_mv, p.power_limit)})</option>`) : [];
+  const abs = (vfInfo?.ab_profiles ?? []).map((p, i) => `<option value="a:${i}">${esc(abName(p.name))} (${info(p.max_mhz, p.max_mv, p.power_limit)})</option>`);
+  sel.innerHTML = `<option value="">nessun profilo</option>`
+    + (app.length ? `<optgroup label="Profili dell'app">${baseCurve().length ? `<option value="f">Curva di fabbrica</option>` : ""}${app.join("")}</optgroup>` : "")
+    + (abs.length ? `<optgroup label="Afterburner">${abs.join("")}</optgroup>` : "");
+  const has = (v) => [...sel.options].some((o) => o.value === v);
+  const startup = (vfInfo?.ab_profiles ?? []).findIndex((p) => p.name === "Startup");
+  sel.value = vfPicked && has(prev) ? prev : gpCfg.attivo && has(`p:${gpCfg.attivo}`) ? `p:${gpCfg.attivo}` : startup >= 0 ? `a:${startup}` : "";
+}
+function vfCompare() {
+  const v = $("vf-ab")?.value ?? "";
+  if (v.startsWith("a:")) {
+    const ab = vfInfo?.ab_profiles?.[+v.slice(2)]; if (!ab) return null;
+    return { label: "Afterburner", pts: ab.points.map((p) => [p.mv, p.base + p.offset]), mhz: ab.max_mhz, mv: ab.max_mv, mem: ab.mem_offset, pl: ab.power_limit };
+  }
+  const base = baseCurve(); if (!base.length) return null;
+  if (v === "f") return { label: "Curva di fabbrica", pts: base.map((p) => [p.mv, p.base]), mem: 0, pl: 100 };
+  if (!v.startsWith("p:")) return null;
+  const prof = gpCfg.profili.find((p) => p.nome === v.slice(2)); if (!prof) return null;
+  let run = 0;
+  const pts = base.map((b) => {
+    const o = prof.punti.find(([mv]) => Math.abs(mv - b.mv) < 1)?.[1] ?? 0;
+    run = Math.max(run, b.base + o); return [b.mv, run];
+  });
+  return { label: prof.nome, pts, mhz: prof.max_mhz, mv: prof.max_mv, mem: prof.mem_offset, pl: prof.power_limit };
 }
 function drawVf() {
   const cv = $("vf-chart"); if (!cv || !vfInfo) return;
@@ -1414,9 +1443,8 @@ function drawVf() {
   const col = (v, d) => css.getPropertyValue(v).trim() || d;
   ctx.clearRect(0, 0, W, H);
   const cur = (vfInfo.curve?.points ?? []).map((p) => [p.uv / 1000, p.khz / 1000]);
-  const abSel = $("vf-ab").value;
-  const ab = abSel === "" ? null : vfInfo.ab_profiles?.[+abSel];
-  const abPts = ab ? ab.points.map((p) => [p.mv, p.base + p.offset]) : [];
+  const ab = vfCompare();
+  const abPts = ab ? ab.pts : [];
   const all = [...cur, ...abPts];
   const x0 = 700, x1 = 1100, y0 = 0, y1 = Math.max(2200, ...all.map((p) => p[1] + 50));
   const L = 50, R = W - 10, T = 10, B = H - 30;
@@ -1433,7 +1461,7 @@ function drawVf() {
   $("vf-info").innerHTML = [
     c ? `<b style="color:${col("--accent", "#3b82f6")}">Driver</b> (${esc(c.gpu)}): ${c.points.length} punti, massimo ${maxCur ? `${Math.round(maxCur[1])} MHz a ${Math.round(maxCur[0])} mV` : "–"}.`
       : `Curva dal driver non leggibile: ${esc(vfInfo.curve_error ?? "?")}`,
-    ab ? `<b style="color:${col("--warning", "#e0a000")}">Afterburner</b>: massimo ${Math.round(ab.max_mhz)} MHz a ${Math.round(ab.max_mv)} mV, memorie +${ab.mem_offset ?? 0} MHz, limite di potenza ${ab.power_limit ?? "–"}%.` : "",
+    ab ? `<b style="color:${col("--warning", "#e0a000")}">${esc(ab.label)}</b>: ${ab.mhz ? `massimo ${Math.round(ab.mhz)} MHz a ${Math.round(ab.mv)} mV, ` : ""}memorie ${(ab.mem ?? 0) >= 0 ? "+" : ""}${ab.mem ?? 0} MHz, limite di potenza ${ab.pl ?? "–"}%.` : "",
     `Regolazioni NVML: core ${n.gpc_offset_mhz ?? "–"} MHz, memorie ${n.mem_offset_mhz ?? "–"} MHz, limite di potenza ${n.power_limit_w ?? "–"} W (fabbrica ${n.power_default_w ?? "–"} W, da ${n.power_min_w ?? "–"} a ${n.power_max_w ?? "–"} W)${n.error ? ` · ${esc(n.error)}` : ""}.`,
     vfPreview.length ? `<b style="color:${col("--success", "#22c55e")}">Profilo in modifica</b>: massimo ${$("gp-mhz")?.value} MHz a ${$("gp-mv")?.value} mV.` : "",
     vfInfo.dump ? `Copia dei dati: <code>${esc(vfInfo.dump)}</code>` : "",
