@@ -570,6 +570,12 @@ fn gpu_profiles_import(app: tauri::AppHandle) -> Result<gpuprof::GpuProfiles, St
     Ok(c)
 }
 
+/// Curva di fabbrica per l'editor (la rileva da sola se non e' ancora salvata).
+#[tauri::command]
+async fn gpu_factory_curve() -> Result<Vec<(u32, u32)>, String> {
+    tauri::async_runtime::spawn_blocking(gpuprof::ensure_factory_curve).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn gpu_profile_save(profilo: gpuprof::GpuProfile, vecchio: Option<String>, app: tauri::AppHandle) -> Result<gpuprof::GpuProfiles, String> {
     let c = gpuprof::save_profile(profilo, vecchio)?;
@@ -1033,6 +1039,7 @@ fn main() {
             gpu_profiles_import,
             gpu_profiles_delete,
             gpu_profile_save,
+            gpu_factory_curve,
             gpu_profile_apply,
             mode_apply
         ])

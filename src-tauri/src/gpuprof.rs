@@ -157,6 +157,8 @@ struct Request {
     power_limit: Option<u32>,
     /// Scostamento delle memorie in kHz (0 = fabbrica); None = non toccarle.
     mem_khz: Option<i32>,
+    /// Solo lettura della curva di fabbrica (per l'editor), poi si rimette `punti`.
+    rileva: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -194,6 +196,33 @@ pub fn apply(nome: &str) -> Result<String, String> {
             ..Default::default()
         }
     };
+    let msg = send(req)?;
+    cfg.attivo = nome.to_string();
+    let _ = save(&cfg);
+    Ok(msg)
+}
+
+/// Curva di fabbrica per l'editor: quella salvata, altrimenti la rileva l'attivita' con privilegi
+/// (scostamenti a zero per un attimo, lettura, poi rimette il profilo attivo).
+pub fn ensure_factory_curve() -> Result<Vec<(u32, u32)>, String> {
+    if let Some(c) = factory_curve() {
+        return Ok(c);
+    }
+    if !cfg!(target_os = "windows") {
+        return Err("Disponibile solo su Windows".into());
+    }
+    let cfg = load();
+    let punti = cfg
+        .profili
+        .iter()
+        .find(|p| p.nome == cfg.attivo && !cfg.attivo.is_empty())
+        .map(|p| p.punti.iter().map(|(mv, off)| ((mv * 1000.0).round() as u32, (off * 1000.0).round() as i32)).collect());
+    send(Request { nome: "lettura curva di fabbrica".into(), punti, rileva: true, ..Default::default() })?;
+    factory_curve().ok_or_else(|| "Curva di fabbrica non letta".to_string())
+}
+
+/// Scrive la richiesta, avvia l'attivita' con privilegi e aspetta l'esito.
+fn send(req: Request) -> Result<String, String> {
     let id = format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
     let req = Request { id: id.clone(), ..req };
     let dir = shared_dir();
@@ -214,8 +243,6 @@ pub fn apply(nome: &str) -> Result<String, String> {
             continue;
         }
         if o.ok {
-            cfg.attivo = nome.to_string();
-            let _ = save(&cfg);
             return Ok(o.msg);
         }
         return Err(o.msg);
@@ -270,6 +297,15 @@ fn apply_now(req: &Request) -> Result<String, String> {
         }
     }
     let nv = mct_core::nvapi::NvApi::new()?;
+    if req.rileva {
+        nv.write_deltas(0, None)?;
+        let c = nv.read_curve(0)?;
+        save_factory_curve(&c);
+        if let Some(p) = &req.punti {
+            nv.apply_curve(0, p)?;
+        }
+        return Ok("Curva di fabbrica letta".into());
+    }
     // Prima le memorie: SetPstates20 riporta la curva tensione/frequenza a quella di fabbrica,
     // quindi la curva si scrive dopo.
     let mem_note = req.mem_khz.map(|m| match nv.set_mem_delta(0, m) {

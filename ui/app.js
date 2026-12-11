@@ -1146,9 +1146,17 @@ function gpPreview() {
   else if (m.classList.contains("bad")) m.textContent = "";
   drawVf();
 }
-function openGpEditor(prof) {
+async function openGpEditor(prof) {
   const ed = $("gp-editor");
-  if (!baseCurve().length) { window.gpSay?.("Per creare un profilo serve la curva di fabbrica: applica una volta «Curva di fabbrica» (o un qualsiasi profilo, che la salva), poi riprova.", false); return; }
+  if (!baseCurve().length) {
+    // Prima volta: l'app legge da sola la curva di fabbrica (per un attimo, poi rimette il profilo attivo).
+    window.gpSay?.("Leggo la curva di fabbrica della GPU…", true);
+    try {
+      const factory = await api.invoke("gpu_factory_curve");
+      vfInfo = { ...(vfInfo ?? { nvml: {}, ab_profiles: [] }), factory };
+      window.gpSay?.("", true);
+    } catch (e) { window.gpSay?.(`Curva di fabbrica non disponibile: ${e}`, false); return; }
+  }
   gpEdit = prof ? prof.nome : "";
   $("gp-ed-title").textContent = prof ? `Modifica ${prof.nome}` : "Nuovo profilo";
   $("gp-name").value = prof ? prof.nome : `Profilo ${(gpCfg.profili.length + 1)}`;

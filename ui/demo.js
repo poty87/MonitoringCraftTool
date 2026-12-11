@@ -252,6 +252,7 @@
             ab_profiles: [{ name: "Profile1", power_limit: 100, mem_offset: 600, points: p1, max_mhz: 1980, max_mv: 925 }, { name: "Startup", power_limit: 100, mem_offset: 600, points: st, max_mhz: 1845, max_mv: 875 }] };
         }
         case "gpu_profiles_get": case "gpu_profiles_import": return JSON.parse(JSON.stringify(demoGpu));
+        case "gpu_factory_curve": return [];
         case "gpu_profile_save": {
           demoGpu.profili = demoGpu.profili.filter((p) => p.nome !== (a.vecchio ?? a.profilo.nome));
           demoGpu.profili.push(a.profilo); demoGpu.profili.sort((x, y) => x.nome.localeCompare(y.nome));
