@@ -1047,14 +1047,20 @@ function renderProfiles() {
           <label>Nome <input type="text" id="gp-name" maxlength="40"></label>
           <label>Frequenza massima <input type="number" id="gp-mhz" min="600" max="2400" step="15"> MHz</label>
           <label>raggiunta a <select id="gp-mv"></select></label>
-          <label>Sotto quella tensione <input type="number" id="gp-low" min="-1000" max="600" step="15" placeholder="auto"> MHz</label>
           <label>Memorie <input type="number" id="gp-mem" min="-1000" max="1500" step="50"> MHz</label>
           <label>Limite di potenza <input type="number" id="gp-pl" min="40" max="115" step="1"> %</label>
         </div>
+        <details class="gp-adv"><summary>Avanzate</summary>
+          <div class="gp-grid">
+            <label>Core Clock sotto il punto <input type="number" id="gp-low" min="-1000" max="600" step="15" placeholder="auto"> MHz</label>
+          </div>
+          <p class="help">È lo slider <i>Core Clock</i> di Afterburner: di quanto si sposta la curva sotto la tensione scelta, prima di alzare il punto.
+            −300 (predefinito, come nei tuoi profili) tiene basse le frequenze a tensioni basse: è l'undervolt classico.
+            Vuoto (<i>auto</i>) sposta tutta la curva di quanto serve per arrivare al massimo, quindi anche sotto il punto la GPU va più veloce.</p>
+        </details>
         <p class="help">Come l'undervolt di Afterburner: alla tensione scelta la GPU raggiunge la frequenza massima e da lì in su la curva resta piatta,
-          quindi non supera mai quella tensione. Sotto quella tensione la curva è quella di fabbrica spostata: con <i>auto</i> di quanto serve
-          per arrivare al massimo, oppure del valore che scrivi (i tuoi profili di Afterburner usano −300).
-          La curva nuova compare in verde nel grafico qui sotto. Le memorie sono uno scostamento come in Afterburner (+600 = +600 MHz).</p>
+          quindi non supera mai quella tensione. Sotto quella tensione la curva è quella di fabbrica abbassata di 300 MHz, come in Afterburner
+          (si cambia in <i>Avanzate</i>). La curva nuova compare in verde nel grafico qui sotto. Le memorie sono uno scostamento come in Afterburner (+600 = +600 MHz).</p>
         <div class="row-btns"><button class="primary" id="gp-save">Salva</button><button id="gp-save-apply">Salva e applica</button><button id="gp-cancel">Annulla</button></div>
         <div class="prof-msg" id="gp-ed-msg"></div>
       </div>
@@ -1193,7 +1199,8 @@ async function openGpEditor(prof) {
   $("gp-mem").value = prof?.mem_offset ?? 0;
   // Scostamento sotto la tensione: quello del profilo di partenza (il primo punto), se ne ha uno costante.
   const lows = (prof?.punti ?? []).filter(([mv]) => mv < (prof?.max_mv ?? 0) - 1).map(([, o]) => o);
-  $("gp-low").value = lows.length && lows.every((o) => o === lows[0]) ? lows[0] : "";
+  // Profilo nuovo: -300 come Afterburner. Profilo esistente: il suo valore, vuoto (auto) se non è costante.
+  $("gp-low").value = !prof ? -300 : lows.length && lows.every((o) => o === lows[0]) ? lows[0] : "";
   $("gp-pl").value = prof?.power_limit ?? 100;
   ed.hidden = false; $("gp-ed-msg").textContent = "";
   gpPreview();
