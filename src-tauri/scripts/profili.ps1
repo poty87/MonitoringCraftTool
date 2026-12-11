@@ -129,6 +129,22 @@ function Register-Tasks {
             if ($sd -notmatch '\(A;;GRGX;;;AU\)') { $t.SetSecurityDescriptor($sd + '(A;;GRGX;;;AU)', 0) }
         } catch { Log "Permessi attivita' ${a}: $($_.Exception.Message)" }
     }
+    # Profili GPU (curva tensione/frequenza): li applica il programma stesso con --gpu-apply.
+    $instDir = Split-Path $PSScriptRoot -Parent
+    $exe = Get-ChildItem -Path $instDir -Filter *.exe -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+    if ($exe) {
+        $act = New-ScheduledTaskAction -Execute $exe.FullName -Argument '--gpu-apply' -WorkingDirectory $instDir
+        $gs = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Queue
+        Register-ScheduledTask -TaskName ($TaskPrefix + 'GpuProfilo') -Action $act -Principal $principal -Settings $gs -Force | Out-Null
+        try {
+            $svc = New-Object -ComObject 'Schedule.Service'
+            $svc.Connect()
+            $t = $svc.GetFolder('\').GetTask($TaskPrefix + 'GpuProfilo')
+            $sd = $t.GetSecurityDescriptor(0xF)
+            if ($sd -notmatch '\(A;;GRGX;;;AU\)') { $t.SetSecurityDescriptor($sd + '(A;;GRGX;;;AU)', 0) }
+        } catch { Log "Permessi attivita' GpuProfilo: $($_.Exception.Message)" }
+    } else { Log "Programma non trovato in ${instDir}: profili GPU non disponibili" }
     Log 'Attivita'' pianificate registrate'
 }
 
@@ -136,7 +152,7 @@ try {
     switch ($Action) {
         'Install' { Register-Tasks }
         'Uninstall' {
-            foreach ($a in $Actions) { Unregister-ScheduledTask -TaskName ($TaskPrefix + $a) -Confirm:$false -ErrorAction SilentlyContinue }
+            foreach ($a in $Actions + @('GpuProfilo')) { Unregister-ScheduledTask -TaskName ($TaskPrefix + $a) -Confirm:$false -ErrorAction SilentlyContinue }
             try { $s = Read-State; if ($s.gpu_fissa) { Unlock-Gpu } } catch {}
             Remove-Item -Recurse -Force $Root -ErrorAction SilentlyContinue
         }
