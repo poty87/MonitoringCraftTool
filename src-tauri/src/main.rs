@@ -33,6 +33,7 @@ struct Engine {
     log_part: u32,
     log_rev: u64,
     alarms: alarms::Alarms,
+    auto_gpu: profiles::AutoGpu,
 }
 
 struct AppState {
@@ -323,6 +324,13 @@ fn modes_set_scripts(gioco: String, ia: String) -> Result<profiles::ModeConfig, 
 }
 
 #[tauri::command]
+fn modes_set_gpu_auto(enabled: bool, state: tauri::State<'_, AppState>) -> Result<ModesOut, String> {
+    profiles::set_gpu_auto(enabled)?;
+    state.engine.lock().map_err(|e| e.to_string())?.auto_gpu.enabled = enabled;
+    Ok(modes_get())
+}
+
+#[tauri::command]
 async fn mode_apply(mode: String, app: tauri::AppHandle) -> Result<String, String> {
     apply_mode(app, mode).await
 }
@@ -368,6 +376,7 @@ fn sync_tray(app: &tauri::AppHandle, st: &profiles::ProfileState) {
             "GPU a frequenze fisse".to_string()
         };
         let _ = item.gpu.set_text(label);
+        let _ = item.gpu_auto.set_checked(profiles::modes().gpu_auto);
     }
 }
 
@@ -385,6 +394,7 @@ fn show_main(app: &tauri::AppHandle) {
 
 struct TrayItems {
     gpu: tauri::menu::CheckMenuItem<tauri::Wry>,
+    gpu_auto: tauri::menu::CheckMenuItem<tauri::Wry>,
 }
 
 /// Icona nella barra di sistema, sempre presente: clic per aprire; menu con i profili d'uso,
@@ -399,11 +409,12 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let gioco = MenuItem::with_id(app, "mode-gioco", "Modalità gioco", true, None::<&str>)?;
     let ia = MenuItem::with_id(app, "mode-ia", "Modalità IA", true, None::<&str>)?;
     let gpu = CheckMenuItem::with_id(app, "gpu-fissa", "GPU a frequenze fisse", true, false, None::<&str>)?;
+    let gpu_auto = CheckMenuItem::with_id(app, "gpu-auto", "Frequenze fisse solo mentre l'LLM lavora", true, profiles::modes().gpu_auto, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Esci", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &sep1, &gioco, &ia, &gpu, &sep2, &quit])?;
-    app.manage(TrayItems { gpu });
+    let menu = Menu::with_items(app, &[&open, &sep1, &gioco, &ia, &gpu, &gpu_auto, &sep2, &quit])?;
+    app.manage(TrayItems { gpu, gpu_auto });
     {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -424,6 +435,16 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 tauri::async_runtime::spawn(async move {
                     let _ = apply_mode(app, mode).await;
                 });
+            }
+            "gpu-auto" => {
+                let enabled = !profiles::modes().gpu_auto;
+                if let Some(st) = app.try_state::<AppState>() {
+                    let _ = modes_set_gpu_auto(enabled, st);
+                }
+                if let Some(t) = app.try_state::<TrayItems>() {
+                    let _ = t.gpu_auto.set_checked(enabled);
+                }
+                let _ = app.emit("modes", modes_get());
             }
             "gpu-fissa" => {
                 // La spunta la decide lo stato reale, non il clic.
@@ -502,6 +523,7 @@ fn main() {
                 log_part: 0,
                 log_rev: 0,
                 alarms: Default::default(),
+                auto_gpu: profiles::AutoGpu::new(),
             }));
             let interval_ms = Arc::new(AtomicU64::new(1000));
             let log_dir = app
@@ -593,6 +615,29 @@ fn main() {
                         "sample",
                         SamplePayload { sample: &sample, log, log_error: e.log_error.clone(), alarms: alarm_status },
                     );
+                    if let Some(action) = e.auto_gpu.tick(sample.llm_busy) {
+                        let (app, eng) = (handle.clone(), engine.clone());
+                        e.auto_gpu.spawn(action, move |res| {
+                            let st = match &res {
+                                Ok(s) => s.clone(),
+                                Err(err) => {
+                                    if let Ok(mut g) = eng.lock() {
+                                        g.auto_gpu.failed();
+                                    }
+                                    use tauri_plugin_notification::NotificationExt;
+                                    let _ = app
+                                        .notification()
+                                        .builder()
+                                        .title("MonitoringCraftTool")
+                                        .body(format!("Blocco automatico della GPU: {err}"))
+                                        .show();
+                                    profiles::state()
+                                }
+                            };
+                            sync_tray(&app, &st);
+                            let _ = app.emit("profiles", &st);
+                        });
+                    }
                     drop(guard);
                     if !fire.is_empty() {
                         notify_alarms(&handle, fire);
@@ -635,6 +680,7 @@ fn main() {
             profiles_run,
             modes_get,
             modes_set_scripts,
+            modes_set_gpu_auto,
             mode_apply
         ])
         .build(tauri::generate_context!())

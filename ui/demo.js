@@ -163,7 +163,7 @@
     };
   };
   const demoProfile = { supported: true, gpu_locked: false, gpu_mhz: 0, mem_mhz: 0, gpu_target: "1965,9751", last_action: "", last_result: "", last_ok: true, last_when: "" };
-  const demoModes = { gioco: "C:\\Users\\poty\\local-llm\\modalita-gioco.ps1", ia: "C:\\Users\\poty\\local-llm\\modalita-ai.ps1", attiva: "ia" };
+  const demoModes = { gioco: "C:\\Users\\poty\\local-llm\\modalita-gioco.ps1", ia: "C:\\Users\\poty\\local-llm\\modalita-ai.ps1", attiva: "ia", gpu_auto: true };
   let alarmRules = [];
   const alarmState = new Map();
 
@@ -211,6 +211,7 @@
           return { ...demoProfile };
         case "modes_get": return { ...demoModes, running: null };
         case "modes_set_scripts": demoModes.gioco = a.gioco; demoModes.ia = a.ia; return { ...demoModes };
+        case "modes_set_gpu_auto": demoModes.gpu_auto = a.enabled; return { ...demoModes, running: null };
         case "mode_apply":
           demoModes.attiva = a.mode;
           if (a.mode === "gioco") { demoProfile.gpu_locked = false; demoProfile.gpu_mhz = 0; }

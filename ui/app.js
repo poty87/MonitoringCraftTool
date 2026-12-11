@@ -967,6 +967,9 @@ function renderProfiles() {
           <button id="gpu-save">Salva valori</button>
         </div>
       </div>
+      <label class="chk"><input type="checkbox" id="gpu-auto"> Automatico: frequenze fisse solo mentre un LLM lavora</label>
+      <p class="help">Con l'automatico attivo l'app blocca le frequenze appena un llama-server (Unsloth Studio, PCA, DCR...)
+        inizia a elaborare una richiesta o a usare la GPU, e le sblocca 20 secondi dopo che ha finito. Non tocca un blocco messo a mano.</p>
       <p class="help">Durante la generazione dei token il driver NVIDIA tiene la GPU in risparmio energetico (core e memorie bassi):
         bloccando le frequenze la scrittura con llama.cpp è circa il 30% più veloce. A vuoto però la scheda consuma molto di più,
         quindi va sbloccata quando l'LLM non lavora. Il blocco non supera la curva di Afterburner (con il Profilo 1 circa 1965 MHz),
@@ -999,6 +1002,10 @@ function renderProfiles() {
     modeBusy = null;
     await loadProfiles();
   });
+  $("gpu-auto").addEventListener("change", async (e) => {
+    try { modeState = await api.invoke("modes_set_gpu_auto", { enabled: e.target.checked }); say("gpu-msg", e.target.checked ? "Blocco automatico attivo." : "Blocco automatico spento.", true); }
+    catch (err) { e.target.checked = !e.target.checked; say("gpu-msg", String(err), false); }
+  });
   $("gpu-save").addEventListener("click", async () => {
     const n = (id) => { const v = parseInt($(id).value, 10); return Number.isFinite(v) && v > 0 ? v : null; };
     try { await api.invoke("profiles_set_gpu", { core: n("gpu-core"), mem: n("gpu-mem") }); say("gpu-msg", "Valori salvati: valgono dal prossimo blocco.", true); }
@@ -1024,6 +1031,7 @@ function updateProfiles(fillInputs) {
   g.classList.toggle("on", !!profState?.gpu_locked);
   g.classList.toggle("busy", busy === "gpu");
   g.disabled = !!busy;
+  $("gpu-auto").checked = !!modeState?.gpu_auto;
   $("gpu-sub").textContent = profState?.gpu_locked
     ? `Attiva: core ${profState.gpu_mhz} MHz, memorie ${profState.mem_mhz} MHz. Clic per tornare in automatico.`
     : "Spenta: la GPU regola da sola le frequenze. Clic per bloccarle.";

@@ -74,7 +74,16 @@ fn read_raw() -> Option<RawState> {
     serde_json::from_str(txt.trim_start_matches('\u{feff}')).ok()
 }
 
+/// Ultimo stato noto del blocco GPU (evita di rileggerlo a ogni campione).
+pub static GPU_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn state() -> ProfileState {
+    let st = state_inner();
+    GPU_LOCKED.store(st.gpu_locked, std::sync::atomic::Ordering::Relaxed);
+    st
+}
+
+fn state_inner() -> ProfileState {
     let raw = read_raw().unwrap_or_default();
     let mut locked = raw.gpu_fissa;
     if locked {
@@ -150,6 +159,8 @@ pub struct ModeConfig {
     pub ia: String,
     /// Ultima modalita' applicata con successo ("gioco" / "ia").
     pub attiva: String,
+    /// Blocco automatico: frequenze fisse solo mentre un llama-server sta generando.
+    pub gpu_auto: bool,
 }
 
 fn config_file() -> PathBuf {
@@ -181,6 +192,89 @@ pub fn set_scripts(gioco: String, ia: String) -> Result<ModeConfig, String> {
     c.ia = ia.trim().to_string();
     save_modes(&c)?;
     Ok(c)
+}
+
+pub fn set_gpu_auto(enabled: bool) -> Result<ModeConfig, String> {
+    let mut c = modes();
+    c.gpu_auto = enabled;
+    save_modes(&c)?;
+    Ok(c)
+}
+
+/// Blocco automatico delle frequenze: si blocca appena un LLM lavora e si sblocca dopo
+/// IDLE_UNLOCK senza lavoro. Tocca solo il blocco che ha messo lui, mai quello manuale.
+pub struct AutoGpu {
+    pub enabled: bool,
+    locked_by_auto: bool,
+    idle_since: Option<Instant>,
+    working: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    retry_at: Option<Instant>,
+}
+
+const IDLE_UNLOCK: Duration = Duration::from_secs(20);
+
+pub enum AutoAction {
+    Lock,
+    Unlock,
+}
+
+impl AutoGpu {
+    pub fn new() -> Self {
+        Self {
+            enabled: modes().gpu_auto,
+            locked_by_auto: false,
+            idle_since: None,
+            working: Default::default(),
+            retry_at: None,
+        }
+    }
+
+    /// Decide se bloccare o sbloccare. L'azione va eseguita con `spawn`.
+    pub fn tick(&mut self, busy: bool) -> Option<AutoAction> {
+        use std::sync::atomic::Ordering;
+        if self.working.load(Ordering::Relaxed) || self.retry_at.is_some_and(|t| Instant::now() < t) {
+            return None;
+        }
+        if busy {
+            self.idle_since = None;
+        } else if self.idle_since.is_none() {
+            self.idle_since = Some(Instant::now());
+        }
+        if self.locked_by_auto {
+            // Sbloccato a mano nel frattempo: non c'e' piu' nulla da togliere.
+            if !GPU_LOCKED.load(Ordering::Relaxed) {
+                self.locked_by_auto = false;
+                return None;
+            }
+            let idle = self.idle_since.is_some_and(|t| t.elapsed() >= IDLE_UNLOCK);
+            if idle || !self.enabled {
+                return Some(AutoAction::Unlock);
+            }
+        } else if self.enabled && busy && !GPU_LOCKED.load(Ordering::Relaxed) {
+            return Some(AutoAction::Lock);
+        }
+        None
+    }
+
+    /// Esegue l'azione in un thread; `done` riceve l'esito.
+    pub fn spawn(&mut self, a: AutoAction, done: impl FnOnce(Result<ProfileState, String>) + Send + 'static) {
+        use std::sync::atomic::Ordering;
+        let lock = matches!(a, AutoAction::Lock);
+        self.working.store(true, Ordering::Relaxed);
+        // Si assume riuscita; in caso di errore si riprova solo fra 5 minuti.
+        self.locked_by_auto = lock;
+        let working = self.working.clone();
+        std::thread::spawn(move || {
+            let r = run(if lock { "GpuFissa" } else { "GpuAuto" });
+            working.store(false, Ordering::Relaxed);
+            done(r);
+        });
+    }
+
+    pub fn failed(&mut self) {
+        self.retry_at = Some(Instant::now() + Duration::from_secs(300));
+        self.locked_by_auto = GPU_LOCKED.load(std::sync::atomic::Ordering::Relaxed) && self.locked_by_auto;
+    }
 }
 
 static RUNNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);

@@ -7,6 +7,8 @@ const MB: f64 = 1024.0 * 1024.0;
 
 pub struct NvmlSource {
     nvml: Option<nvml_wrapper::Nvml>,
+    /// Ultimo campione di utilizzo per processo gia' letto (microsecondi, orologio del driver).
+    proc_seen: std::cell::Cell<Option<u64>>,
 }
 
 impl Default for NvmlSource {
@@ -17,7 +19,33 @@ impl Default for NvmlSource {
 
 impl NvmlSource {
     pub fn new() -> Self {
-        Self { nvml: nvml_wrapper::Nvml::init().ok() }
+        Self { nvml: nvml_wrapper::Nvml::init().ok(), proc_seen: Default::default() }
+    }
+
+    /// Massimo utilizzo del core (SM, %) dei processi indicati dall'ultima lettura;
+    /// None se il driver non fornisce l'utilizzo per processo.
+    pub fn processes_sm_util(&self, pids: &[u32]) -> Option<u32> {
+        let nvml = self.nvml.as_ref()?;
+        let since = self.proc_seen.get();
+        let mut best = None;
+        let mut newest = since;
+        for i in 0..nvml.device_count().ok()? {
+            let Ok(d) = nvml.device_by_index(i) else { continue };
+            let samples = match d.process_utilization_stats(since) {
+                Ok(s) => s,
+                Err(nvml_wrapper::error::NvmlError::NotFound) => vec![], // nessun campione nuovo
+                Err(_) => continue,
+            };
+            best = Some(best.unwrap_or(0));
+            for s in samples {
+                newest = Some(newest.map_or(s.timestamp, |n: u64| n.max(s.timestamp)));
+                if pids.contains(&s.pid) {
+                    best = Some(best.unwrap_or(0).max(s.sm_util));
+                }
+            }
+        }
+        self.proc_seen.set(newest);
+        best
     }
 
     pub fn status(&self, covered_by_lhm: bool) -> SourceStatus {
