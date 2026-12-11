@@ -797,7 +797,7 @@ fn start_ai_servers(p: &dyn Fn(&str)) -> Result<(), String> {
 }
 
 /// Avvia Supermemory con il suo script di avvio (%USERPROFILE%\.supermemory\avvia.ps1), se c'e'.
-fn start_supermemory() -> Result<(), String> {
+pub fn start_supermemory() -> Result<(), String> {
     let script = user_home().join(".supermemory").join("avvia.ps1");
     if !script.is_file() {
         return Ok(());

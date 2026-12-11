@@ -211,6 +211,12 @@
         case "backup_read": return JSON.stringify({ "mct-pins": [] });
         case "backup_now": return;
         case "backup_restore_files": return [];
+        case "supermemory_start": return;
+        case "memchat_forget": return { cancellati: a.ids.length, occupati: 0, errori: [] };
+        case "memchat_list": return [
+          { key: "hermes:1", da: "Hermes", quando: "2026-12-11 16:20", primo: "Mi aiuti a scegliere la quantizzazione per Qwen?", testo: "[user] Mi aiuti a scegliere la quantizzazione per Qwen?\n\n[assistant] Con 24 GB di VRAM puoi usare Q5_K_M…", ids: ["a", "b"], ricordi: 3, in_lavorazione: false },
+          { key: "claude:2", da: "Claude (PCA)", quando: "2026-12-10 22:05", primo: "Rivedi il piano dei test del progetto", testo: "[role: user] Rivedi il piano dei test…", ids: ["c"], ricordi: 1, in_lavorazione: false },
+          { key: "doc:3", da: "Ricordo salvato", quando: "2026-12-09 09:12", primo: "Davide usa una RTX 3090", testo: "Davide usa una RTX 3090", ids: ["d"], ricordi: 1, in_lavorazione: false }];
         case "settings_export": return "C:\\Users\\poty\\Documents\\MonitoringCraftTool\\Backup\\MonitoringCraftTool_dashboard_demo.json";
         case "app_version": return "0.5.0";
         case "autostart_get": return autostart;

@@ -309,3 +309,8 @@ details.others[open] > summary { margin-bottom: 10px; }
 .reg-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 14px; color: var(--text-secondary); font-size: 14px; }
 .reg-tabs button.on { color: var(--text-primary); border-bottom-color: var(--accent); font-weight: 600; }
 .reg-off { display: none !important; }
+.mc-list { max-height: 340px; overflow-y: auto; margin-top: 10px; }
+#mc-table tr[data-k] { cursor: pointer; }
+#mc-table tr.sel td { background: var(--surface-2); }
+#mc-table td.mc-q { max-width: 520px; }
+.mc-preview { max-height: 260px; overflow-y: auto; white-space: pre-wrap; font-size: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-top: 10px; }

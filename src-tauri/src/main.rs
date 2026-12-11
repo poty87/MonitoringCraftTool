@@ -362,6 +362,23 @@ struct ModelsOut {
 }
 
 /// Rilegge da Unsloth Studio i modelli installati e quelli caricati.
+// ----- dimentica chat (Supermemory)
+
+#[tauri::command]
+async fn memchat_list() -> Result<Vec<mct_core::memchat::Chat>, String> {
+    tauri::async_runtime::spawn_blocking(mct_core::memchat::list).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn memchat_forget(ids: Vec<String>) -> Result<mct_core::memchat::Esito, String> {
+    tauri::async_runtime::spawn_blocking(move || mct_core::memchat::forget(&ids)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn supermemory_start() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(profiles::start_supermemory).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn modes_models(app: tauri::AppHandle) -> Result<ModelsOut, String> {
     let (_, loaded) = tauri::async_runtime::spawn_blocking(profiles::refresh_models).await.map_err(|e| e.to_string())??;
@@ -1040,6 +1057,9 @@ fn main() {
             backup_read,
             backup_now,
             backup_restore_files,
+            memchat_list,
+            memchat_forget,
+            supermemory_start,
             settings_export,
             update::check_update,
             update::install_update,

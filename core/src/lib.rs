@@ -14,6 +14,7 @@ pub mod fans;
 pub mod history;
 pub mod localai;
 pub mod logger;
+pub mod memchat;
 pub mod nvapi;
 pub mod sources;
 
