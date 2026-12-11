@@ -1414,8 +1414,9 @@ function drawVf() {
   const col = (v, d) => css.getPropertyValue(v).trim() || d;
   ctx.clearRect(0, 0, W, H);
   const cur = (vfInfo.curve?.points ?? []).map((p) => [p.uv / 1000, p.khz / 1000]);
-  const ab = vfInfo.ab_profiles?.[+$("vf-ab").value];
-  const abPts = $("vf-ab").value === "" || !ab ? [] : ab.points.map((p) => [p.mv, p.base + p.offset]);
+  const abSel = $("vf-ab").value;
+  const ab = abSel === "" ? null : vfInfo.ab_profiles?.[+abSel];
+  const abPts = ab ? ab.points.map((p) => [p.mv, p.base + p.offset]) : [];
   const all = [...cur, ...abPts];
   const x0 = 700, x1 = 1100, y0 = 0, y1 = Math.max(2200, ...all.map((p) => p[1] + 50));
   const L = 50, R = W - 10, T = 10, B = H - 30;
