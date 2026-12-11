@@ -170,7 +170,8 @@
       { path: "unsloth/Qwen4-35B-A3B-GGUF", nome: "Qwen4-35B-A3B-GGUF", model_id: "unsloth/Qwen4-35B-A3B-GGUF", formato: "gguf" },
       { path: "unsloth/gemma-4-31B-it-GGUF", nome: "gemma-4-31B-it-GGUF", model_id: "unsloth/gemma-4-31B-it-GGUF", formato: "gguf" },
       { path: "unsloth/medgemma-2-26B-A4B-it-GGUF", nome: "medgemma-2-26B-A4B-it-GGUF", model_id: "unsloth/medgemma-2-26B-A4B-it-GGUF", formato: "gguf" },
-      { path: "unsloth/Inkling-2-Mini-GGUF", nome: "Inkling-2-Mini-GGUF", model_id: "unsloth/Inkling-2-Mini-GGUF", formato: "gguf" }],
+      { path: "unsloth/Inkling-2-Mini-GGUF", nome: "Inkling-2-Mini-GGUF", model_id: "unsloth/Inkling-2-Mini-GGUF", formato: "gguf" },
+      { motore: "ollama", path: "llama3.2:3b", nome: "llama3.2:3b", model_id: "llama3.2:3b", formato: "ollama" }],
     preset: [
       { nome: "qwen4-studio", modello: "unsloth/Qwen4-35B-A3B-GGUF", nota: "Predefinito: Hermes, Supermemory, uso diretto.", opzioni: { gguf_variant: "UD-IQ4_XS", max_seq_length: 131072, cache_type_kv: "q8_0", n_parallel: 2, llama_extra_args: ["--fit-target", "768", "--temp", "0.6"] } },
       { nome: "gemma31-traduzioni", modello: "unsloth/gemma-4-31B-it-GGUF", nota: "Traduzioni.", opzioni: { gguf_variant: "IQ4_XS", max_seq_length: 16384, cache_type_kv: "f16", n_parallel: 1, llama_extra_args: ["--spec-draft-n-max", "8"] } }] };
@@ -229,10 +230,11 @@
         case "modes_get": return { ...demoModes, running: null };
         case "modes_models": return { ...demoModes, running: null, loaded: demoModes.attiva === "ia" ? [demoModes.ia_modello] : [] };
         case "modes_import": return { ...demoModes, running: null };
+        case "system_caps": return { windows: true, nvidia: true, afterburner: true, studio: true, ollama: true, lmstudio: false, supermemory: true };
         case "modes_set_ia": {
           const p = demoModes.preset.find((x) => x.nome === a.preset);
           if (p) { demoModes.ia_preset = p.nome; demoModes.ia_modello = p.modello; demoModes.ia_opzioni = { ...p.opzioni }; }
-          else { demoModes.ia_preset = ""; demoModes.ia_modello = a.model ?? ""; demoModes.ia_opzioni = {}; }
+          else { demoModes.ia_preset = ""; demoModes.ia_modello = a.model ?? ""; demoModes.ia_motore = a.engine ?? "studio"; demoModes.ia_opzioni = {}; }
           return { ...demoModes, running: null };
         }
         case "modes_set_gpu_auto": demoModes.gpu_auto = a.enabled; return { ...demoModes, running: null };

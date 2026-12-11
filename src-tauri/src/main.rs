@@ -351,10 +351,16 @@ async fn modes_models(app: tauri::AppHandle) -> Result<ModelsOut, String> {
 }
 
 #[tauri::command]
-fn modes_set_ia(preset: Option<String>, model: Option<String>, app: tauri::AppHandle) -> Result<ModesOut, String> {
-    profiles::set_ia_choice(preset, model)?;
+fn modes_set_ia(preset: Option<String>, model: Option<String>, engine: Option<String>, app: tauri::AppHandle) -> Result<ModesOut, String> {
+    profiles::set_ia_choice(preset, model, engine)?;
     refresh_tray_menu(&app);
     Ok(modes_get())
+}
+
+/// Cosa c'e' su questo PC (GPU NVIDIA, Afterburner, programmi per modelli locali).
+#[tauri::command]
+async fn system_caps() -> profiles::Caps {
+    tauri::async_runtime::spawn_blocking(profiles::caps).await.unwrap_or_default()
 }
 
 #[tauri::command]
@@ -638,7 +644,24 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &sep1, &gioco, &ia, &gpu, &gpu_auto, &sep2, &gpu_menu, &fans, &sep3, &quit])?;
+    // Solo le voci che hanno senso su questo PC.
+    let caps = profiles::caps_cached();
+    let ai = caps.studio || caps.ollama || caps.lmstudio;
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&open, &sep1];
+    if ai {
+        items.extend([&gioco as &dyn tauri::menu::IsMenuItem<tauri::Wry>, &ia]);
+    }
+    if caps.nvidia {
+        items.extend([&gpu as &dyn tauri::menu::IsMenuItem<tauri::Wry>, &gpu_auto]);
+    }
+    if ai || caps.nvidia {
+        items.push(&sep2);
+    }
+    if caps.nvidia {
+        items.push(&gpu_menu);
+    }
+    items.extend([&fans as &dyn tauri::menu::IsMenuItem<tauri::Wry>, &sep3, &quit]);
+    let menu = Menu::with_items(app, &items)?;
     if let Some(slot) = app.try_state::<TraySlot>() {
         *slot.0.lock().unwrap() = Some(TrayItems { gpu, gpu_auto });
     }
@@ -987,6 +1010,7 @@ fn main() {
             modes_get,
             modes_set_ia,
             modes_import,
+            system_caps,
             modes_models,
             modes_set_gpu_auto,
             fans_get,

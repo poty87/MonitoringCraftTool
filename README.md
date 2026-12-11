@@ -81,6 +81,10 @@ Requisiti: [Rust](https://rustup.rs), Microsoft C++ Build Tools ("Sviluppo di ap
 
 ## Profili d'uso
 
+La scheda mostra solo quello che ha senso sul PC dove è installata: le funzioni della GPU compaiono con una scheda
+NVIDIA, le modalità con almeno un programma per modelli locali (Unsloth Studio, Ollama o LM Studio), l'import da
+Afterburner solo se Afterburner ha dei profili. Lo stesso vale per il menu dell'icona nella barra di sistema.
+
 La scheda **Profili** (e il menu dell'icona nella barra di sistema) ha tre bottoni:
 
 - **Modalità IA**: accende, se sono spenti, il server di Unsloth Studio senza finestra
@@ -88,8 +92,9 @@ La scheda **Profili** (e il menu dell'icona nella barra di sistema) ha tre botto
   nella scheda. L'elenco dei modelli installati arriva da Studio; si può scegliere un modello (con le impostazioni
   salvate nel suo ingranaggio) oppure una configurazione importata da `profiles.json` di local-llm (quantizzazione,
   contesto, cache KV, argomenti di llama.cpp). Se è caricato un altro modello chiede prima di sostituirlo.
-  Serve la chiave API di Studio nella variabile utente `UNSLOTH_API_KEY`.
-- **Modalità gioco**: aspetta che Supermemory finisca di salvare (massimo 10 minuti, poi chiede), scarica il modello
+  Serve la chiave API di Studio nella variabile utente `UNSLOTH_API_KEY`. Si possono scegliere anche i modelli di
+  **Ollama** (avviato con `ollama serve` se è spento) e di **LM Studio** (caricati con il suo comando `lms`).
+- **Modalità gioco**: aspetta che Supermemory finisca di salvare (massimo 10 minuti, poi chiede), scarica i modelli da Studio, Ollama e LM Studio
   (chiede se non è quello della modalità IA), chiude Supermemory e il server di Studio senza finestra (non l'app
   desktop di Studio) e riporta la GPU alle frequenze automatiche; alla fine dice quanta VRAM ha liberato.
 - **GPU a frequenze fisse** blocca core e memorie della GPU NVIDIA con `nvidia-smi` (valori impostabili, ad

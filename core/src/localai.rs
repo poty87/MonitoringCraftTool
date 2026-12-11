@@ -61,7 +61,9 @@ pub fn user_env(name: &str) -> Option<String> {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct StudioModel {
-    /// Percorso o id con cui Studio carica il modello.
+    /// Programma che serve il modello: "" o "studio" (Unsloth Studio), "ollama", "lmstudio".
+    pub motore: String,
+    /// Percorso o id con cui il programma carica il modello.
     pub path: String,
     pub nome: String,
     /// Repository di origine (es. unsloth/Qwen4-...), usato per le impostazioni salvate.
@@ -171,7 +173,7 @@ impl Studio {
             .map(|m| {
                 let path = Some(s(m, "path")).filter(|p| !p.is_empty()).unwrap_or_else(|| s(m, "id"));
                 let nome = Some(s(m, "display_name")).filter(|p| !p.is_empty()).unwrap_or_else(|| s(m, "id"));
-                StudioModel { path, nome, model_id: s(m, "model_id"), formato: s(m, "model_format"), origine: s(m, "source") }
+                StudioModel { motore: "studio".into(), path, nome, model_id: s(m, "model_id"), formato: s(m, "model_format"), origine: s(m, "source") }
             })
             .filter(|m| !m.path.is_empty())
             .collect())
@@ -307,6 +309,223 @@ pub fn clean_err(e: String) -> String {
     }
 }
 
+// ----- Ollama e LM Studio
+
+pub const OLLAMA_PORT: u16 = 11434;
+pub const LMSTUDIO_PORT: u16 = 1234;
+
+fn local_appdata() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Local"))
+}
+
+fn http_json(method: &str, url: &str, body: Option<&Value>, secs: u64) -> Result<Value, String> {
+    let a = agent(secs);
+    let res = match body {
+        Some(b) => a.post(url).content_type("application/json").send(b.to_string()),
+        None => a.get(url).call(),
+    };
+    let mut r = res.map_err(|e| format!("connessione:{e}"))?;
+    let status = r.status().as_u16();
+    let txt = r.body_mut().read_to_string().unwrap_or_default();
+    if status >= 400 {
+        let short: String = txt.chars().take(300).collect();
+        let _ = method;
+        return Err(format!("HTTP {status} {short}"));
+    }
+    Ok(serde_json::from_str(&txt).unwrap_or(Value::String(txt)))
+}
+
+/// Ollama: modelli installati e caricati con l'API su 127.0.0.1:11434.
+pub mod ollama {
+    use super::*;
+
+    fn url(path: &str) -> String {
+        let base = user_env("OLLAMA_HOST")
+            .map(|h| if h.starts_with("http") { h } else { format!("http://{h}") })
+            .unwrap_or_else(|| format!("http://127.0.0.1:{OLLAMA_PORT}"));
+        // 0.0.0.0 vuol dire "in ascolto ovunque": ci si collega in locale.
+        format!("{}{path}", base.trim_end_matches('/').replace("0.0.0.0", "127.0.0.1"))
+    }
+
+    pub fn exe() -> Option<PathBuf> {
+        let p = local_appdata().join("Programs").join("Ollama").join("ollama.exe");
+        p.is_file().then_some(p)
+    }
+
+    pub fn installed() -> bool {
+        exe().is_some() || port_open(OLLAMA_PORT)
+    }
+
+    pub fn running() -> bool {
+        port_open(OLLAMA_PORT)
+    }
+
+    /// Avvia il server di Ollama senza finestra (se e' installato) e aspetta che risponda.
+    pub fn start() -> Result<(), String> {
+        let exe = exe().ok_or("Ollama non e' acceso e non trovo ollama.exe.")?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("serve").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        hidden(&mut cmd);
+        cmd.spawn().map_err(|e| format!("Impossibile avviare Ollama: {e}"))?;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(60) {
+            if running() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        Err("Ollama non e' partito entro 1 minuto.".into())
+    }
+
+    pub fn models() -> Result<Vec<StudioModel>, String> {
+        let v = http_json("GET", &url("/api/tags"), None, 15)?;
+        Ok(v.get("models")
+            .and_then(|m| m.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|m| m.get("name").and_then(|n| n.as_str()))
+                    .map(|n| StudioModel { motore: "ollama".into(), path: n.into(), nome: n.into(), model_id: n.into(), formato: "ollama".into(), origine: String::new() })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    pub fn loaded() -> Vec<String> {
+        http_json("GET", &url("/api/ps"), None, 10)
+            .ok()
+            .and_then(|v| v.get("models").and_then(|m| m.as_array()).cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(String::from))
+            .collect()
+    }
+
+    /// Carica il modello e lo tiene in memoria finche' non lo si scarica (keep_alive -1).
+    pub fn load(model: &str) -> Result<(), String> {
+        http_json("POST", &url("/api/generate"), Some(&json!({ "model": model, "keep_alive": -1 })), 1800).map(|_| ())
+    }
+
+    pub fn unload_all() -> Vec<String> {
+        let ids = loaded();
+        for m in &ids {
+            let _ = http_json("POST", &url("/api/generate"), Some(&json!({ "model": m, "keep_alive": 0 })), 120);
+        }
+        ids
+    }
+}
+
+/// LM Studio: elenco dei modelli dall'API REST (porta 1234), caricamento e scarico con il
+/// suo programma a riga di comando `lms`.
+pub mod lmstudio {
+    use super::*;
+
+    pub fn lms() -> Option<PathBuf> {
+        let p = home().join(".lmstudio").join("bin").join(if cfg!(windows) { "lms.exe" } else { "lms" });
+        p.is_file().then_some(p)
+    }
+
+    pub fn installed() -> bool {
+        lms().is_some() || port_open(LMSTUDIO_PORT)
+    }
+
+    pub fn running() -> bool {
+        port_open(LMSTUDIO_PORT)
+    }
+
+    fn run(args: &[&str], secs: u64) -> Result<String, String> {
+        let exe = lms().ok_or("Non trovo il programma lms di LM Studio (%USERPROFILE%\\.lmstudio\\bin\\lms.exe).")?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(args);
+        #[cfg(windows)]
+        hidden(&mut cmd);
+        let mut child = cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        let t = Instant::now();
+        while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            if t.elapsed() > Duration::from_secs(secs) {
+                kill_tree(child.id());
+                return Err(format!("lms {} non ha risposto entro {secs} s.", args.join(" ")));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        let txt = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if out.status.success() {
+            Ok(txt)
+        } else {
+            Err(format!("lms {}: {}", args.join(" "), txt.trim()))
+        }
+    }
+
+    /// Accende il server di LM Studio (serve per l'elenco e per gli altri programmi).
+    pub fn start() -> Result<(), String> {
+        run(&["server", "start"], 120)?;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(60) {
+            if running() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        Err("Il server di LM Studio non e' partito entro 1 minuto.".into())
+    }
+
+    fn list() -> Vec<Value> {
+        http_json("GET", &format!("http://127.0.0.1:{LMSTUDIO_PORT}/api/v0/models"), None, 15)
+            .ok()
+            .and_then(|v| v.get("data").and_then(|d| d.as_array()).cloned())
+            .unwrap_or_default()
+    }
+
+    pub fn models() -> Result<Vec<StudioModel>, String> {
+        if !running() {
+            return Err("Il server di LM Studio non e' acceso.".into());
+        }
+        Ok(list()
+            .iter()
+            .filter(|m| m.get("type").and_then(|t| t.as_str()).is_none_or(|t| t != "embeddings"))
+            .filter_map(|m| {
+                let id = m.get("id")?.as_str()?.to_string();
+                let q = m.get("quantization").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                Some(StudioModel { motore: "lmstudio".into(), path: id.clone(), nome: id.clone(), model_id: id, formato: q, origine: String::new() })
+            })
+            .collect())
+    }
+
+    pub fn loaded() -> Vec<String> {
+        list()
+            .iter()
+            .filter(|m| m.get("state").and_then(|s| s.as_str()) == Some("loaded"))
+            .filter_map(|m| m.get("id").and_then(|x| x.as_str()).map(String::from))
+            .collect()
+    }
+
+    pub fn load(model: &str) -> Result<(), String> {
+        run(&["load", model, "--yes"], 1800).map(|_| ())
+    }
+
+    pub fn unload_all() -> Vec<String> {
+        let ids = loaded();
+        if !ids.is_empty() {
+            let _ = run(&["unload", "--all"], 300);
+        }
+        ids
+    }
+}
+
+/// Unsloth Studio installato (programma presente o server in ascolto).
+pub fn studio_exe() -> PathBuf {
+    home().join(".unsloth").join("studio").join("unsloth_studio").join("Scripts").join("unsloth.exe")
+}
+
+pub fn studio_installed() -> bool {
+    studio_exe().is_file() || port_open(STUDIO_PORT)
+}
+
+pub fn supermemory_installed() -> bool {
+    home().join(".supermemory").is_dir() || port_open(SUPERMEMORY_PORT)
+}
+
 // ----- Supermemory
 
 fn home() -> PathBuf {
@@ -371,6 +590,11 @@ pub fn kill_tree(pid: u32) -> bool {
     {
         std::process::Command::new("kill").args(["-9", &pid.to_string()]).status().is_ok_and(|s| s.success())
     }
+}
+
+/// C'e' almeno una GPU NVIDIA con il driver installato.
+pub fn nvidia_present() -> bool {
+    nvml_wrapper::Nvml::init().ok().and_then(|n| n.device_count().ok()).is_some_and(|c| c > 0)
 }
 
 /// VRAM in uso sulla prima GPU NVIDIA, in MB.

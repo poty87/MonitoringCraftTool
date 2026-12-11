@@ -952,7 +952,8 @@ async function loadProfiles() {
   if (activeTab === "profiles") updateProfiles();
 }
 function renderProfiles() {
-  view.innerHTML = `<section class="card"><div class="card-head"><h2>Modalità d'uso</h2></div>
+  view.innerHTML = `<section class="card" id="sec-nocaps" hidden><div class="card-head"><h2>Su questo PC</h2></div><div class="help" id="caps-info"></div></section>
+    <section class="card" id="sec-modes"><div class="card-head"><h2>Modalità d'uso</h2></div>
       <div class="modes">
         <button class="mode-btn" data-mode="gioco"><b>Modalità gioco</b><span>Scarica il modello LLM e libera la VRAM; la GPU torna alle frequenze automatiche.</span></button>
         <button class="mode-btn" data-mode="ia"><b>Modalità IA</b><span id="ia-sub">Accende Unsloth Studio e Supermemory e carica il modello scelto qui sotto.</span></button>
@@ -961,18 +962,18 @@ function renderProfiles() {
       <div class="prof-msg" id="mode-msg"></div>
       <div class="ia-pick">
         <label>Modello della modalità IA <select id="ia-pick"></select></label>
-        <button id="ia-refresh">Aggiorna da Unsloth Studio</button>
+        <button id="ia-refresh">Aggiorna l'elenco</button>
         <button id="ia-import">Importa le configurazioni di local-llm</button>
       </div>
       <div class="help" id="ia-info"></div>
       <div class="prof-msg" id="ia-msg"></div>
-      <p class="help">La modalità IA accende, se sono spenti, il server di Unsloth Studio senza finestra e Supermemory, poi carica il modello scelto.
-        Un modello installato usa le impostazioni salvate nel suo ingranaggio in Studio; una configurazione (importata da profiles.json di local-llm)
-        aggiunge le sue: quantizzazione, contesto, cache KV, argomenti di llama.cpp. Se è caricato un altro modello chiede prima di sostituirlo.
-        La modalità gioco aspetta che Supermemory finisca di salvare, scarica il modello (chiede se non è quello della modalità IA),
+      <p class="help">La modalità IA accende, se è spento, il programma del modello scelto (Unsloth Studio senza finestra, Ollama o il server di LM Studio)
+        e Supermemory se è installato, poi carica il modello. Un modello di Unsloth Studio usa le impostazioni salvate nel suo ingranaggio; una configurazione
+        (importata da profiles.json di local-llm) aggiunge le sue: quantizzazione, contesto, cache KV, argomenti di llama.cpp. Se è caricato un altro modello chiede prima di sostituirlo.
+        La modalità gioco aspetta che Supermemory finisca di salvare, scarica i modelli da tutti i programmi (chiede se non è quello della modalità IA),
         chiude Supermemory e il server di Studio senza finestra (non l'app di Studio, se è aperta) e riporta la GPU in automatico.</p>
     </section>
-    <section class="card"><div class="card-head"><h2>GPU a frequenze fisse</h2></div>
+    <section class="card" id="sec-gpu"><div class="card-head"><h2>GPU a frequenze fisse</h2></div>
       <div class="gpu-lock">
         <button class="mode-btn" id="gpu-btn"><b>GPU a frequenze fisse</b><span id="gpu-sub"></span></button>
         <div class="gpu-fields">
@@ -1011,7 +1012,7 @@ function renderProfiles() {
         Chiudendo l'app tutte le ventole tornano al BIOS. <b>Disattiva il controllo ventole di Armoury Crate (Fan Xpert)</b>,
         altrimenti i due programmi si contendono le ventole.</p>
     </section>
-    <section class="card"><div class="card-head"><h2>Profili della GPU</h2></div>
+    <section class="card" id="sec-gp"><div class="card-head"><h2>Profili della GPU</h2></div>
       <div class="fan-btns" id="gp-btns"></div>
       <div class="row-btns"><button id="gp-import">Importa i profili da Afterburner</button><button id="gp-del">Elimina un profilo…</button></div>
       <div class="prof-msg" id="gp-msg"></div>
@@ -1019,7 +1020,7 @@ function renderProfiles() {
         Dopo la scrittura l'app rilegge la curva e, se non coincide, rimette quella di fabbrica. All'avvio di Windows l'app riapplica
         l'ultimo profilo scelto, come faceva Afterburner: <b>tieni Afterburner chiuso o disinstallalo</b>, altrimenti all'avvio applica il suo.</p>
     </section>
-    <section class="card"><div class="card-head"><h2>Curva tensione/frequenza della GPU</h2></div>
+    <section class="card" id="sec-vf"><div class="card-head"><h2>Curva tensione/frequenza della GPU</h2></div>
       <div class="row-btns"><button id="vf-read">Leggi la curva dal driver</button>
         <label>Confronta con <select id="vf-ab"></select></label></div>
       <canvas id="vf-chart" class="vf-chart" width="900" height="320"></canvas>
@@ -1054,7 +1055,8 @@ function renderProfiles() {
   });
   $("ia-pick").addEventListener("change", async (e) => {
     const v = e.target.value;
-    const arg = v.startsWith("p:") ? { preset: v.slice(2), model: null } : { preset: null, model: v.slice(2) };
+    const rest = v.slice(2), cut = rest.indexOf(":");
+    const arg = v.startsWith("p:") ? { preset: rest, model: null, engine: null } : { preset: null, engine: rest.slice(0, cut), model: rest.slice(cut + 1) };
     try { modeState = await api.invoke("modes_set_ia", arg); say("ia-msg", "Scelta salvata: la usa la prossima modalità IA.", true); renderIaPick(); }
     catch (err) { say("ia-msg", String(err), false); renderIaPick(); }
   });
@@ -1064,6 +1066,7 @@ function renderProfiles() {
     catch (err) { say("ia-msg", String(err), false); }
   });
   refreshIaModels(false);
+  applyCaps();
   updateProfiles(true);
   loadProfiles().then(() => updateProfiles(true));
   initFans();
@@ -1311,7 +1314,22 @@ function updateProfiles(fillInputs) {
   renderIaPick();
 }
 
-let iaLoaded = [];
+let iaLoaded = [], sysCaps = null;
+// Mostra solo le sezioni che hanno senso su questo PC e spiega cosa manca.
+async function applyCaps() {
+  if (!sysCaps) sysCaps = await api.invoke("system_caps").catch(() => null);
+  if (!sysCaps || activeTab !== "profiles" || !$("sec-modes")) return;
+  const c = sysCaps, ai = c.studio || c.ollama || c.lmstudio;
+  $("sec-modes").hidden = !ai;
+  for (const id of ["sec-gpu", "sec-gp", "sec-vf"]) $(id).hidden = !c.nvidia;
+  $("gp-import").hidden = !c.afterburner;
+  $("ia-import").hidden = !modeState?.preset_file;
+  const notes = [];
+  if (!ai) notes.push("<b>Modalità gioco e IA</b>: non ho trovato programmi per modelli locali (Unsloth Studio, Ollama, LM Studio). Installane uno e riapri l'app.");
+  if (!c.nvidia) notes.push("<b>Frequenze fisse, profili e curva della GPU</b>: disponibili solo con una scheda NVIDIA e il suo driver. Temperature, carico e ventole della GPU restano visibili nelle altre schede.");
+  $("sec-nocaps").hidden = !notes.length;
+  $("caps-info").innerHTML = notes.join("<br>");
+}
 /// Rilegge da Studio modelli installati e caricati (silenzioso se Studio e' spento).
 async function refreshIaModels(loud) {
   const m = $("ia-msg");
@@ -1331,17 +1349,27 @@ async function refreshIaModels(loud) {
   }
   renderIaPick();
 }
+const ENGINE = { studio: "Unsloth Studio", ollama: "Ollama", lmstudio: "LM Studio" };
+const eng = (m) => m || "studio";
 function renderIaPick() {
   const sel = $("ia-pick"); if (!sel || !modeState) return;
   const presets = modeState.preset ?? [], models = modeState.modelli ?? [];
-  const cur = modeState.ia_preset ? "p:" + modeState.ia_preset : modeState.ia_modello ? "m:" + modeState.ia_modello : "";
+  const curEng = eng(modeState.ia_motore);
+  const cur = modeState.ia_preset ? "p:" + modeState.ia_preset : modeState.ia_modello ? `m:${curEng}:${modeState.ia_modello}` : "";
   const modelName = (id) => models.find((x) => x.path === id || x.model_id === id)?.nome ?? id;
   let html = cur ? "" : `<option value="" selected>— scegli —</option>`;
-  if (presets.length) html += `<optgroup label="Configurazioni (local-llm)">` + presets.map((p) =>
-    `<option value="p:${esc(p.nome)}">${esc(p.nome)} · ${esc(modelName(p.modello))}</option>`).join("") + `</optgroup>`;
-  if (models.length) html += `<optgroup label="Modelli installati (impostazioni di Studio)">` + models.map((x) =>
-    `<option value="m:${esc(x.path)}">${esc(x.nome)}${x.formato ? ` (${esc(x.formato)})` : ""}</option>`).join("") + `</optgroup>`;
-  if (cur && ![...presets.map((p) => "p:" + p.nome), ...models.map((x) => "m:" + x.path)].includes(cur))
+  const values = [];
+  if (presets.length) html += `<optgroup label="Configurazioni (local-llm, Unsloth Studio)">` + presets.map((p) => {
+    values.push("p:" + p.nome);
+    return `<option value="p:${esc(p.nome)}">${esc(p.nome)} · ${esc(modelName(p.modello))}</option>`; }).join("") + `</optgroup>`;
+  for (const e of Object.keys(ENGINE)) {
+    const list = models.filter((x) => eng(x.motore) === e);
+    if (!list.length) continue;
+    html += `<optgroup label="${ENGINE[e]}${e === "studio" ? " (impostazioni salvate in Studio)" : ""}">` + list.map((x) => {
+      const v = `m:${e}:${x.path}`; values.push(v);
+      return `<option value="${esc(v)}">${esc(x.nome)}${x.formato && x.formato !== e ? ` (${esc(x.formato)})` : ""}</option>`; }).join("") + `</optgroup>`;
+  }
+  if (cur && !values.includes(cur))
     html = `<option value="${esc(cur)}">${esc(modeState.ia_preset || modeState.ia_modello)}</option>` + html;
   if (document.activeElement !== sel) { sel.innerHTML = html; sel.value = cur; }
   const p = presets.find((x) => x.nome === modeState.ia_preset);
@@ -1350,12 +1378,12 @@ function renderIaPick() {
     o.n_parallel ? `${o.n_parallel} corsie` : "", (o.llama_extra_args ?? []).length ? `llama.cpp: ${o.llama_extra_args.join(" ")}` : ""].filter(Boolean).join(" · ");
   $("ia-info").innerHTML = [
     iaLoaded.length ? `Caricato ora in Studio: <b>${esc(iaLoaded.map(modelName).join(", "))}</b>` : "",
-    cur ? `Sceglierà: <b>${esc(modeState.ia_preset ? modeState.ia_preset + " · " + modelName(modeState.ia_modello) : modelName(modeState.ia_modello))}</b>${opts ? ` — ${esc(opts)}` : " — impostazioni salvate in Studio"}` : "",
+    cur ? `Sceglierà: <b>${esc(modeState.ia_preset ? modeState.ia_preset + " · " + modelName(modeState.ia_modello) : modelName(modeState.ia_modello))}</b> in ${ENGINE[curEng]}${opts ? ` — ${esc(opts)}` : curEng === "studio" ? " — impostazioni salvate in Studio" : ""}` : "",
     p?.nota ? `<details><summary>Note della configurazione</summary>${esc(p.nota)}</details>` : "",
-    !models.length ? "Elenco dei modelli vuoto: con Unsloth Studio acceso premi <b>Aggiorna da Unsloth Studio</b>." : "",
+    !models.length ? "Elenco dei modelli vuoto: con Unsloth Studio, Ollama o LM Studio acceso premi <b>Aggiorna l'elenco</b>." : "",
   ].filter(Boolean).join("<br>");
   const sub = $("ia-sub");
-  if (sub) sub.textContent = cur ? `Carica ${modeState.ia_preset || modelName(modeState.ia_modello)}; accende Studio e Supermemory se servono.` : "Scegli qui sotto il modello da caricare.";
+  if (sub) sub.textContent = cur ? `Carica ${modeState.ia_preset || modelName(modeState.ia_modello)} in ${ENGINE[curEng]}; accende quello che serve.` : "Scegli qui sotto il modello da caricare.";
 }
 
 async function loadBackups() {
