@@ -26,6 +26,7 @@ struct RawState {
     gpu_fissa: bool,
     gpu_mhz: u32,
     mem_mhz: u32,
+    segui_curva: bool,
     boot: String,
     ultimo: String,
     esito: String,
@@ -39,6 +40,8 @@ pub struct ProfileState {
     pub gpu_locked: bool,
     pub gpu_mhz: u32,
     pub mem_mhz: u32,
+    /// Bloccata al massimo della curva attiva (segue il profilo di Afterburner).
+    pub follows_curve: bool,
     /// Valori scelti dall'utente ("core,memorie"); vuoto = massimo della scheda.
     pub gpu_target: String,
     pub last_action: String,
@@ -98,6 +101,7 @@ fn state_inner() -> ProfileState {
         gpu_locked: locked,
         gpu_mhz: if locked { raw.gpu_mhz } else { 0 },
         mem_mhz: if locked { raw.mem_mhz } else { 0 },
+        follows_curve: locked && raw.segui_curva,
         gpu_target: std::fs::read_to_string(root().join("gpu-fissa.txt")).unwrap_or_default().trim().to_string(),
         last_action: raw.ultimo,
         last_result: raw.esito,

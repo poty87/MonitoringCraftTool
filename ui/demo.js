@@ -162,7 +162,7 @@
       }),
     };
   };
-  const demoProfile = { supported: true, gpu_locked: false, gpu_mhz: 0, mem_mhz: 0, gpu_target: "1965,9751", last_action: "", last_result: "", last_ok: true, last_when: "" };
+  const demoProfile = { supported: true, gpu_locked: false, gpu_mhz: 0, mem_mhz: 0, gpu_target: ",9751", follows_curve: false, last_action: "", last_result: "", last_ok: true, last_when: "" };
   const demoModes = { gioco: "C:\\Users\\poty\\local-llm\\modalita-gioco.ps1", ia: "C:\\Users\\poty\\local-llm\\modalita-ai.ps1", attiva: "ia", gpu_auto: true };
   let alarmRules = [];
   const alarmState = new Map();
@@ -205,7 +205,7 @@
         case "profiles_set_gpu": demoProfile.gpu_target = a.core || a.mem ? `${a.core ?? 0},${a.mem ?? 0}` : ""; return;
         case "profiles_run":
           demoProfile.gpu_locked = a.action === "GpuFissa";
-          demoProfile.gpu_mhz = demoProfile.gpu_locked ? 1965 : 0;
+          demoProfile.gpu_mhz = demoProfile.gpu_locked ? 1965 : 0; demoProfile.follows_curve = demoProfile.gpu_locked;
           demoProfile.mem_mhz = demoProfile.gpu_locked ? 9751 : 0;
           demoProfile.last_result = demoProfile.gpu_locked ? "GPU bloccata: core 1965 MHz, memorie 9751 MHz" : "GPU di nuovo automatica";
           return { ...demoProfile };

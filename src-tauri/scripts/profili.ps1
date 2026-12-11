@@ -44,7 +44,7 @@ function Get-BootTime {
 }
 
 function Read-State {
-    $s = [ordered]@{ gpu_fissa = $false; gpu_mhz = 0; mem_mhz = 0; token = ''; boot = ''; ultimo = ''; esito = ''; ok = $true; quando = '' }
+    $s = [ordered]@{ gpu_fissa = $false; gpu_mhz = 0; mem_mhz = 0; segui_curva = $false; token = ''; boot = ''; ultimo = ''; esito = ''; ok = $true; quando = '' }
     if (Test-Path $StateFile) {
         try {
             $j = Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -142,6 +142,8 @@ try {
         }
         'GpuFissa' {
             $s = Read-State
+            # Chiedendo il massimo della scheda il driver si ferma al punto piu' alto della curva
+            # tensione/frequenza attiva: il blocco segue da solo il profilo di Afterburner applicato.
             $t = Read-GpuTarget (Get-MaxGpuClock)
             Invoke-Smi @("--lock-gpu-clocks=$($t[0]),$($t[0])") | Out-Null
             $memNote = ''
@@ -151,7 +153,13 @@ try {
             $s.gpu_mhz = $t[0]
             $s.mem_mhz = $t[1]
             $s.token = $token
-            Write-State $s "GPU bloccata: core $($t[0]) MHz, memorie $($t[1]) MHz$memNote" $true
+            $max = Get-MaxGpuClock
+            $s.segui_curva = ($t[0] -eq $max[0])
+            if ($s.segui_curva) {
+                Write-State $s "GPU bloccata al massimo della curva attiva (profilo di Afterburner)$memNote" $true
+            } else {
+                Write-State $s "GPU bloccata: core $($t[0]) MHz, memorie $($t[1]) MHz$memNote" $true
+            }
 
             # Sorveglianza: se l'app non c'e' piu' (chiusa o in crash) la GPU torna automatica.
             # Finisce da sola quando un'altra azione cambia lo stato.

@@ -370,7 +370,9 @@ async fn run_profile(app: tauri::AppHandle, action: String) -> Result<profiles::
 fn sync_tray(app: &tauri::AppHandle, st: &profiles::ProfileState) {
     if let Some(item) = app.try_state::<TrayItems>() {
         let _ = item.gpu.set_checked(st.gpu_locked);
-        let label = if st.gpu_locked {
+        let label = if st.gpu_locked && st.follows_curve {
+            "GPU a frequenze fisse (curva attiva)".to_string()
+        } else if st.gpu_locked {
             format!("GPU a frequenze fisse ({} MHz)", st.gpu_mhz)
         } else {
             "GPU a frequenze fisse".to_string()

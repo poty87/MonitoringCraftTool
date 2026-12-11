@@ -962,7 +962,7 @@ function renderProfiles() {
       <div class="gpu-lock">
         <button class="mode-btn" id="gpu-btn"><b>GPU a frequenze fisse</b><span id="gpu-sub"></span></button>
         <div class="gpu-fields">
-          <label>Core <input type="number" id="gpu-core" min="300" max="4000" step="15" placeholder="massimo"> MHz</label>
+          <label>Core <input type="number" id="gpu-core" min="300" max="4000" step="15" placeholder="curva"> MHz</label>
           <label>Memorie <input type="number" id="gpu-mem" min="300" max="15000" step="1" placeholder="massimo"> MHz</label>
           <button id="gpu-save">Salva valori</button>
         </div>
@@ -972,9 +972,11 @@ function renderProfiles() {
         inizia a elaborare una richiesta o a usare la GPU, e le sblocca 20 secondi dopo che ha finito. Non tocca un blocco messo a mano.</p>
       <p class="help">Durante la generazione dei token il driver NVIDIA tiene la GPU in risparmio energetico (core e memorie bassi):
         bloccando le frequenze la scrittura con llama.cpp è circa il 30% più veloce. A vuoto però la scheda consuma molto di più,
-        quindi va sbloccata quando l'LLM non lavora. Il blocco non supera la curva di Afterburner (con il Profilo 1 circa 1965 MHz),
+        quindi va sbloccata quando l'LLM non lavora. Il blocco
         sparisce al riavvio di Windows e viene tolto da solo se MonitoringCraftTool si chiude o va in crash.
-        Lasciando vuoti i campi si usano le frequenze massime della scheda.</p>
+        <b>Lasciando vuoto il campo Core il blocco segue il profilo di Afterburner attivo</b>: il driver si ferma al punto più alto
+        della sua curva tensione/frequenza (con il Profilo 1 circa 1965 MHz, con i profili a 850–875 mV circa 1845).
+        Scrivi un valore solo se vuoi una frequenza più bassa di quella del profilo.</p>
       <div class="prof-msg" id="gpu-msg"></div>
     </section>
     <section class="card"><div class="card-head"><h2>Script delle modalità</h2></div>
@@ -1032,7 +1034,9 @@ function updateProfiles(fillInputs) {
   g.classList.toggle("busy", busy === "gpu");
   g.disabled = !!busy;
   $("gpu-auto").checked = !!modeState?.gpu_auto;
-  $("gpu-sub").textContent = profState?.gpu_locked
+  $("gpu-sub").textContent = profState?.gpu_locked && profState.follows_curve
+    ? "Attiva: al massimo della curva del profilo di Afterburner. Clic per tornare in automatico."
+    : profState?.gpu_locked
     ? `Attiva: core ${profState.gpu_mhz} MHz, memorie ${profState.mem_mhz} MHz. Clic per tornare in automatico.`
     : "Spenta: la GPU regola da sola le frequenze. Clic per bloccarle.";
   if (fillInputs) {
