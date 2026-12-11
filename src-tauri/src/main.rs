@@ -829,6 +829,8 @@ fn main() {
         })
         .setup(|app| {
             let from_autostart = std::env::args().any(|a| a == "--autostart");
+            // Le modalita' gioco/IA non ripartono mai da sole: le avvia l'utente.
+            profiles::clear_active_mode();
             create_tray(app.handle())?;
             // Come faceva Afterburner: all'avvio si riapplica l'ultimo profilo GPU
             // (la curva si perde a ogni riavvio di Windows o del driver).

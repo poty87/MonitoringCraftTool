@@ -397,6 +397,16 @@ pub fn import_presets(path: Option<String>) -> Result<ModeConfig, String> {
     Ok(c)
 }
 
+/// All'avvio dell'app nessuna modalita' e' attiva: la modalita' gioco o IA la avvia sempre
+/// l'utente, quindi si toglie quella rimasta segnata dalla sessione precedente.
+pub fn clear_active_mode() {
+    let mut c = modes();
+    if !c.attiva.is_empty() {
+        c.attiva.clear();
+        let _ = save_modes(&c);
+    }
+}
+
 pub fn set_gpu_auto(enabled: bool) -> Result<ModeConfig, String> {
     let mut c = modes();
     c.gpu_auto = enabled;
