@@ -210,6 +210,7 @@
         case "backups_list": return [{ name: "dashboard_2026-12-10_10-40-00.json", date: "10/12/2026 10:40", pins: 9, bytes: 900 }, { name: "dashboard_2026-12-09_18-02-11.json", date: "09/12/2026 18:02", pins: 6, bytes: 700 }];
         case "backup_read": return JSON.stringify({ "mct-pins": [] });
         case "backup_now": return;
+        case "backup_restore_files": return [];
         case "settings_export": return "C:\\Users\\poty\\Documents\\MonitoringCraftTool\\Backup\\MonitoringCraftTool_dashboard_demo.json";
         case "app_version": return "0.5.0";
         case "autostart_get": return autostart;

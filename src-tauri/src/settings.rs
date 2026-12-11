@@ -23,7 +23,12 @@ pub struct BackupInfo {
 pub struct Settings {
     pub dir: PathBuf,
     pub export_dir: PathBuf,
+    /// Altri file di configurazione salvati dentro ogni backup ed esportazione, sotto la
+    /// chiave "mct-files" (profili GPU, ventole, modalita' e IA locale).
+    pub extra: Vec<(&'static str, PathBuf)>,
 }
+
+const FILES_KEY: &str = "mct-files";
 
 impl Settings {
     fn file(&self) -> PathBuf {
@@ -64,7 +69,7 @@ impl Settings {
         let dir = self.backups();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let name = format!("dashboard_{}.json", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"));
-        atomic_write(&dir.join(name), json)?;
+        atomic_write(&dir.join(name), &self.bundle(json))?;
         for old in self.list_paths().into_iter().skip(KEEP) {
             let _ = std::fs::remove_file(old);
         }
@@ -114,8 +119,45 @@ impl Settings {
     pub fn export(&self, json: &str) -> Result<String, String> {
         std::fs::create_dir_all(&self.export_dir).map_err(|e| e.to_string())?;
         let p = self.export_dir.join(format!("MonitoringCraftTool_dashboard_{}.json", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")));
-        atomic_write(&p, json)?;
+        atomic_write(&p, &self.bundle(json))?;
         Ok(p.to_string_lossy().into_owned())
+    }
+
+    /// Aggiunge alle impostazioni dell'interfaccia il contenuto degli altri file di configurazione.
+    fn bundle(&self, json: &str) -> String {
+        let Ok(serde_json::Value::Object(mut ui)) = serde_json::from_str::<serde_json::Value>(json) else {
+            return json.to_string();
+        };
+        let mut files = serde_json::Map::new();
+        for (name, path) in &self.extra {
+            if let Some(v) = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) {
+                files.insert((*name).to_string(), v);
+            }
+        }
+        if files.is_empty() {
+            return json.to_string();
+        }
+        ui.insert(FILES_KEY.into(), serde_json::Value::Object(files));
+        serde_json::to_string(&ui).unwrap_or_else(|_| json.to_string())
+    }
+
+    /// Ripristina gli altri file di configurazione contenuti in un backup. Restituisce
+    /// i nomi dei file ripristinati (nessuno per i backup creati prima della 0.10.3).
+    pub fn restore_files(&self, json: &str) -> Result<Vec<String>, String> {
+        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("Backup non valido: {e}"))?;
+        let Some(files) = v.get(FILES_KEY).and_then(|f| f.as_object()) else {
+            return Ok(vec![]);
+        };
+        let mut done = vec![];
+        for (name, path) in &self.extra {
+            let Some(content) = files.get(*name) else { continue };
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            atomic_write(path, &serde_json::to_string_pretty(content).unwrap_or_default())?;
+            done.push((*name).to_string());
+        }
+        Ok(done)
     }
 }
 
@@ -140,7 +182,7 @@ mod tests {
     #[test]
     fn save_backup_restore() {
         let dir = std::env::temp_dir().join(format!("mct_settings_{}", std::process::id()));
-        let s = Settings { dir: dir.clone(), export_dir: dir.join("export") };
+        let s = Settings { dir: dir.clone(), export_dir: dir.join("export"), extra: vec![] };
         s.save(r#"{"mct-pins":[{"id":"a"}]}"#).unwrap();
         s.save(r#"{"mct-pins":[{"id":"a"},{"id":"b"}]}"#).unwrap(); // crea il primo backup
         s.save(r#"{"mct-pins":[]}"#).unwrap(); // backup recente: non ne crea un altro
@@ -151,6 +193,25 @@ mod tests {
         assert!(s.save("non json").is_err());
         assert!(s.read_backup("../x").is_err());
         assert_eq!(s.load().unwrap(), r#"{"mct-pins":[]}"#);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn backup_includes_other_files() {
+        let dir = std::env::temp_dir().join(format!("mct_settings_files_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gpu = dir.join("gpu-profili.json");
+        std::fs::write(&gpu, r#"{"attivo":"P1","profili":[]}"#).unwrap();
+        let s = Settings { dir: dir.clone(), export_dir: dir.join("export"), extra: vec![("gpu-profili.json", gpu.clone()), ("ventole.json", dir.join("ventole.json"))] };
+        s.save(r#"{"mct-pins":[]}"#).unwrap();
+        s.backup_now().unwrap();
+        let b = s.read_backup(&s.list()[0].name).unwrap();
+        assert!(b.contains(r#""mct-files":{"gpu-profili.json":{"#));
+        std::fs::write(&gpu, "{}").unwrap();
+        assert_eq!(s.restore_files(&b).unwrap(), vec!["gpu-profili.json".to_string()]);
+        let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&gpu).unwrap()).unwrap();
+        assert_eq!(back["attivo"], "P1");
+        assert!(s.restore_files(r#"{"mct-pins":[]}"#).unwrap().is_empty());
         std::fs::remove_dir_all(dir).ok();
     }
 }

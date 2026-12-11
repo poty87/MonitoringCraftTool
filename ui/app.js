@@ -901,10 +901,12 @@ function renderSettings() {
       <div class="err" id="as-msg"></div>
     </section>
     <section class="card"><div class="card-head"><h2>Aggiornamenti</h2></div><div id="upd-box"></div></section>
-    <section class="card"><div class="card-head"><h2>Backup della dashboard</h2></div>
-      <p class="help">Dashboard, sensori scelti, impostazioni della registrazione e tema vengono salvati su file a ogni modifica.
-        Ogni 10 minuti, se qualcosa è cambiato, l'app tiene anche una copia di backup (le ultime 5).
-        Puoi ripristinarne una, oppure esportare la configurazione su file e importarla su un altro PC.</p>
+    <section class="card"><div class="card-head"><h2>Backup delle impostazioni</h2></div>
+      <p class="help">Ogni backup contiene tutto: dashboard con sensori, colori e allarmi, registrazione, tema, profili della GPU,
+        profili delle ventole, modalità gioco/IA con il modello scelto. Ogni 10 minuti, se qualcosa è cambiato, l'app tiene
+        una copia (le ultime 5). Puoi ripristinarne una, oppure esportare tutto su file e importarlo su un altro PC.
+        Dopo un ripristino il profilo GPU attivo si riapplica con un clic sul suo bottone in Regolazioni.
+        L'avvio con Windows resta com'è sul PC.</p>
       <div class="row-btns" style="margin-bottom:12px">
         <button id="bk-now">Crea un backup adesso</button>
         <button id="bk-export">Esporta su file</button>
@@ -935,12 +937,13 @@ function renderSettings() {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      const obj = JSON.parse(await f.text());
+      const text = await f.text(), obj = JSON.parse(text);
       if (!SETTINGS_KEYS.some((k) => k in obj)) throw new Error("Il file non contiene una configurazione di MonitoringCraftTool");
       await api.invoke("backup_now");
+      const files = await restoreFiles(text);
       applySettings(obj, true);
       setTab("settings");
-      msg(`Importato: ${(obj["mct-pins"] ?? []).length} sensori in dashboard.`, true);
+      msg(`Importato: ${(obj["mct-pins"] ?? []).length} sensori in dashboard${files}.`, true);
     } catch (err) { msg(String(err.message ?? err)); }
   });
 }
@@ -1575,6 +1578,13 @@ function renderIaPick() {
   if (sub) sub.textContent = cur ? `Carica ${modeState.ia_preset || modelName(modeState.ia_modello)} in ${ENGINE[curEng]}; accende quello che serve.` : "Scegli qui sotto il modello da caricare.";
 }
 
+// Profili GPU, ventole e modalita' salvati nel backup (assenti nei backup precedenti alla 0.10.3).
+async function restoreFiles(text) {
+  const done = await api.invoke("backup_restore_files", { json: text });
+  gpCfg = await api.invoke("gpu_profiles_get").catch(() => gpCfg);
+  const names = { "gpu-profili.json": "profili GPU", "ventole.json": "ventole", "profili.json": "modalità e IA locale" };
+  return done.length ? `, ${done.map((f) => names[f] ?? f).join(", ")}` : "";
+}
 async function loadBackups() {
   const t = $("bk-list");
   if (!t) return;
@@ -1587,8 +1597,9 @@ async function loadBackups() {
   t.querySelectorAll(".bk-restore").forEach((b) => b.addEventListener("click", async () => {
     if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = "Conferma ripristino"; b.classList.add("primary"); return; }
     try {
-      const obj = JSON.parse(await api.invoke("backup_read", { name: b.dataset.name }));
+      const text = await api.invoke("backup_read", { name: b.dataset.name }), obj = JSON.parse(text);
       await api.invoke("backup_now");
+      await restoreFiles(text);
       applySettings(obj, true);
       setTab("dashboard");
     } catch (e) { const m = $("bk-msg"); if (m) m.textContent = String(e); }

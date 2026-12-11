@@ -201,6 +201,25 @@ fn backup_now(state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.settings.backup_now()
 }
 
+/// Ripristina profili GPU, ventole e impostazioni delle modalita' contenuti in un backup
+/// e li rende subito attivi nell'app (il profilo GPU si riapplica dalla sua scheda).
+#[tauri::command]
+fn backup_restore_files(json: String, state: tauri::State<'_, AppState>, app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let done = state.settings.restore_files(&json)?;
+    if done.iter().any(|f| f == "ventole.json") {
+        let c = fans_load();
+        state.engine.lock().map_err(|e| e.to_string())?.fans.set_config(c.clone());
+        let _ = app.emit("fans", &c);
+    }
+    if done.iter().any(|f| f == "gpu-profili.json") {
+        let _ = app.emit("gpu-profiles", gpuprof::load());
+    }
+    if !done.is_empty() {
+        refresh_tray_menu(&app);
+    }
+    Ok(done)
+}
+
 #[tauri::command]
 fn settings_export(json: String, state: tauri::State<'_, AppState>) -> Result<String, String> {
     state.settings.export(&json)
@@ -858,6 +877,11 @@ fn main() {
                     .unwrap_or_else(|_| std::env::temp_dir())
                     .join("MonitoringCraftTool")
                     .join("Backup"),
+                extra: vec![
+                    ("gpu-profili.json", gpuprof::config_file()),
+                    ("ventole.json", fans_file()),
+                    ("profili.json", profiles::config_file()),
+                ],
             };
             let log_dir_thread = log_dir.clone();
             let info_thread = info.clone();
@@ -1013,6 +1037,7 @@ fn main() {
             backups_list,
             backup_read,
             backup_now,
+            backup_restore_files,
             settings_export,
             update::check_update,
             update::install_update,

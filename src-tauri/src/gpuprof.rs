@@ -34,7 +34,7 @@ pub struct GpuProfiles {
     pub profili: Vec<GpuProfile>,
 }
 
-fn config_file() -> PathBuf {
+pub fn config_file() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("MonitoringCraftTool").join("gpu-profili.json")
 }
