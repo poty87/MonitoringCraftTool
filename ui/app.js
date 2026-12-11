@@ -1023,11 +1023,13 @@ function renderProfiles() {
           <label>Nome <input type="text" id="gp-name" maxlength="40"></label>
           <label>Frequenza massima <input type="number" id="gp-mhz" min="600" max="2400" step="15"> MHz</label>
           <label>raggiunta a <select id="gp-mv"></select></label>
+          <label>Sotto quella tensione <input type="number" id="gp-low" min="-1000" max="600" step="15" placeholder="auto"> MHz</label>
           <label>Memorie <input type="number" id="gp-mem" min="-1000" max="1500" step="50"> MHz</label>
           <label>Limite di potenza <input type="number" id="gp-pl" min="40" max="115" step="1"> %</label>
         </div>
-        <p class="help">Come l'undervolt di Afterburner: fino alla tensione scelta la curva sale come quella di fabbrica, spostata quanto serve
-          per arrivare alla frequenza massima; da lì in su resta piatta, quindi la GPU non supera mai quella tensione.
+        <p class="help">Come l'undervolt di Afterburner: alla tensione scelta la GPU raggiunge la frequenza massima e da lì in su la curva resta piatta,
+          quindi non supera mai quella tensione. Sotto quella tensione la curva è quella di fabbrica spostata: con <i>auto</i> di quanto serve
+          per arrivare al massimo, oppure del valore che scrivi (i tuoi profili di Afterburner usano −300).
           La curva nuova compare in verde nel grafico qui sotto. Le memorie sono uno scostamento come in Afterburner (+600 = +600 MHz).</p>
         <div class="row-btns"><button class="primary" id="gp-save">Salva</button><button id="gp-save-apply">Salva e applica</button><button id="gp-cancel">Annulla</button></div>
         <div class="prof-msg" id="gp-ed-msg"></div>
@@ -1111,13 +1113,21 @@ async function initGpuProfiles() {
 
 // ----- editor dei profili GPU (curva a undervolt, memorie, limite di potenza)
 let gpEdit = null, vfPreview = [];
+function gpLow() { const v = parseInt($("gp-low")?.value, 10); return Number.isFinite(v) ? v : NaN; }
+// Curva di fabbrica: con un profilo attivo il driver riporta la curva effettiva (appiattita),
+// quindi la base si prende da quella salvata a scostamenti zero.
 function baseCurve() {
-  return (vfInfo?.curve?.points ?? []).map((p) => ({ mv: p.uv / 1000, base: (p.khz - p.delta_raw) / 1000 }));
+  if (vfInfo?.factory?.length) return vfInfo.factory.map(([uv, khz]) => ({ mv: uv / 1000, base: khz / 1000 }));
+  const pts = vfInfo?.curve?.points ?? [];
+  if (pts.length && pts.every((p) => p.delta_raw === 0)) return pts.map((p) => ({ mv: p.uv / 1000, base: p.khz / 1000 }));
+  return [];
 }
-function buildCurve(F, V) {
+function buildCurve(F, V, low) {
   const base = baseCurve(); if (!base.length) return null;
   let at = base.find((p) => Math.abs(p.mv - V) < 1) ?? base.reduce((a, b) => (Math.abs(b.mv - V) < Math.abs(a.mv - V) ? b : a));
-  const shift = F - at.base;
+  // "auto": tutta la curva spostata per arrivare al massimo; un numero: quello scostamento sotto
+  // la tensione scelta (come i profili di Afterburner con -300 e il punto alzato).
+  const shift = Number.isFinite(low) ? low : F - at.base;
   return base.map((p) => {
     const f = p.mv < at.mv ? Math.min(p.base + shift, F) : F;
     return [p.mv, Math.max(-1000, Math.min(600, Math.round(f - p.base)))];
@@ -1125,18 +1135,28 @@ function buildCurve(F, V) {
 }
 function gpPreview() {
   const F = +$("gp-mhz").value, V = +$("gp-mv").value;
-  const pts = F > 0 && V > 0 ? buildCurve(F, V) : null;
+  const pts = F > 0 && V > 0 ? buildCurve(F, V, gpLow()) : null;
   const base = baseCurve();
-  vfPreview = pts ? pts.map(([mv, off], i) => [mv, base[i].base + off]) : [];
+  // Il driver rende la curva non decrescente: si mostra la curva effettiva.
+  let run = 0;
+  vfPreview = pts ? pts.map(([mv, off], i) => { run = Math.max(run, base[i].base + off); return [mv, run]; }) : [];
   const m = $("gp-ed-msg");
   const reach = vfPreview.find((q) => Math.abs(q[0] - V) < 1);
   if (pts && reach && reach[1] < F - 1) { m.className = "prof-msg bad"; m.textContent = `A ${V} mV si arriva al massimo a ${Math.round(reach[1])} MHz: il driver accetta al massimo +600 MHz rispetto alla curva di fabbrica. Scegli una tensione più alta o una frequenza più bassa.`; }
   else if (m.classList.contains("bad")) m.textContent = "";
   drawVf();
 }
-function openGpEditor(prof) {
+async function openGpEditor(prof) {
   const ed = $("gp-editor");
-  if (!baseCurve().length) { window.gpSay?.("Per creare un profilo serve la curva del driver: premi «Leggi la curva dal driver» più sotto.", false); return; }
+  if (!baseCurve().length) {
+    // Prima volta: l'app legge da sola la curva di fabbrica (per un attimo, poi rimette il profilo attivo).
+    window.gpSay?.("Leggo la curva di fabbrica della GPU…", true);
+    try {
+      const factory = await api.invoke("gpu_factory_curve");
+      vfInfo = { ...(vfInfo ?? { nvml: {}, ab_profiles: [] }), factory };
+      window.gpSay?.("", true);
+    } catch (e) { window.gpSay?.(`Curva di fabbrica non disponibile: ${e}`, false); return; }
+  }
   gpEdit = prof ? prof.nome : "";
   $("gp-ed-title").textContent = prof ? `Modifica ${prof.nome}` : "Nuovo profilo";
   $("gp-name").value = prof ? prof.nome : `Profilo ${(gpCfg.profili.length + 1)}`;
@@ -1146,6 +1166,9 @@ function openGpEditor(prof) {
   $("gp-mv").value = near(mv).value;
   $("gp-mhz").value = Math.round(mhz);
   $("gp-mem").value = prof?.mem_offset ?? 0;
+  // Scostamento sotto la tensione: quello del profilo di partenza (il primo punto), se ne ha uno costante.
+  const lows = (prof?.punti ?? []).filter(([mv]) => mv < (prof?.max_mv ?? 0) - 1).map(([, o]) => o);
+  $("gp-low").value = lows.length && lows.every((o) => o === lows[0]) ? lows[0] : "";
   $("gp-pl").value = prof?.power_limit ?? 100;
   ed.hidden = false; $("gp-ed-msg").textContent = "";
   gpPreview();
@@ -1158,11 +1181,11 @@ function initGpEditor() {
     box.classList.toggle("editing");
     window.gpSay?.(box.classList.contains("editing") ? "Clicca il profilo da modificare." : "", true);
   });
-  for (const id of ["gp-mhz", "gp-mv"]) $(id).addEventListener("input", gpPreview);
+  for (const id of ["gp-mhz", "gp-mv", "gp-low"]) $(id).addEventListener("input", gpPreview);
   $("gp-cancel").addEventListener("click", () => { $("gp-editor").hidden = true; vfPreview = []; drawVf(); });
   const save = async (apply) => {
     const m = $("gp-ed-msg");
-    const F = +$("gp-mhz").value, V = +$("gp-mv").value, pts = buildCurve(F, V);
+    const F = +$("gp-mhz").value, V = +$("gp-mv").value, pts = buildCurve(F, V, gpLow());
     if (!pts) { m.className = "prof-msg bad"; m.textContent = "Curva del driver non disponibile."; return; }
     const int = (id) => { const v = parseInt($(id).value, 10); return Number.isFinite(v) ? v : null; };
     const profilo = { nome: $("gp-name").value.trim(), punti: pts, power_limit: int("gp-pl"), mem_offset: int("gp-mem"), max_mhz: F, max_mv: V };

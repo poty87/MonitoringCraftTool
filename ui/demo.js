@@ -247,10 +247,12 @@
           const p1 = prof(925, 1980), st = prof(875, 1845);
           return { curve: { gpu: "NVIDIA GeForce RTX 3090", bus: 20, points: st.map((p) => ({ uv: p.mv * 1000, khz: Math.round((p.base + p.offset) * 1000), delta_raw: Math.round(p.offset * 1000) })) },
             nvml: { gpc_offset_mhz: -300, mem_offset_mhz: 600, power_limit_w: 350, power_default_w: 350, power_min_w: 100, power_max_w: 365 },
+            factory: st.map((p) => [p.mv * 1000, Math.round(p.base * 1000)]),
             ab_file: "C:\\Program Files (x86)\\MSI Afterburner\\Profiles\\VEN_10DE.cfg", dump: "C:\\ProgramData\\MonitoringCraftTool\\gpu-diagnostica.json",
             ab_profiles: [{ name: "Profile1", power_limit: 100, mem_offset: 600, points: p1, max_mhz: 1980, max_mv: 925 }, { name: "Startup", power_limit: 100, mem_offset: 600, points: st, max_mhz: 1845, max_mv: 875 }] };
         }
         case "gpu_profiles_get": case "gpu_profiles_import": return JSON.parse(JSON.stringify(demoGpu));
+        case "gpu_factory_curve": return [];
         case "gpu_profile_save": {
           demoGpu.profili = demoGpu.profili.filter((p) => p.nome !== (a.vecchio ?? a.profilo.nome));
           demoGpu.profili.push(a.profilo); demoGpu.profili.sort((x, y) => x.nome.localeCompare(y.nome));

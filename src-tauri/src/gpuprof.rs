@@ -55,6 +55,25 @@ pub fn save(c: &GpuProfiles) -> Result<(), String> {
     std::fs::write(&f, serde_json::to_string_pretty(c).unwrap_or_default()).map_err(|e| e.to_string())
 }
 
+/// Curva di fabbrica (uV, kHz) letta con tutti gli scostamenti a zero: serve all'editor, perche'
+/// con un profilo attivo il driver riporta la curva "effettiva" (appiattita) e non quella di base.
+fn factory_file() -> PathBuf {
+    shared_dir().join("curva-fabbrica.json")
+}
+
+pub fn factory_curve() -> Option<Vec<(u32, u32)>> {
+    std::fs::read_to_string(factory_file()).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
+pub fn save_factory_curve(c: &mct_core::nvapi::VfCurve) {
+    if c.points.is_empty() || c.points.iter().any(|p| p.delta_raw != 0) {
+        return;
+    }
+    let v: Vec<(u32, u32)> = c.points.iter().map(|p| (p.uv, p.khz)).collect();
+    let _ = std::fs::create_dir_all(shared_dir());
+    let _ = std::fs::write(factory_file(), serde_json::to_string(&v).unwrap_or_default());
+}
+
 /// Limite di sicurezza per le memorie (Afterburner arriva a +1500 MHz sulle schede recenti).
 const MEM_MAX_KHZ: i32 = 1_500_000;
 
@@ -138,6 +157,8 @@ struct Request {
     power_limit: Option<u32>,
     /// Scostamento delle memorie in kHz (0 = fabbrica); None = non toccarle.
     mem_khz: Option<i32>,
+    /// Solo lettura della curva di fabbrica (per l'editor), poi si rimette `punti`.
+    rileva: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -175,6 +196,33 @@ pub fn apply(nome: &str) -> Result<String, String> {
             ..Default::default()
         }
     };
+    let msg = send(req)?;
+    cfg.attivo = nome.to_string();
+    let _ = save(&cfg);
+    Ok(msg)
+}
+
+/// Curva di fabbrica per l'editor: quella salvata, altrimenti la rileva l'attivita' con privilegi
+/// (scostamenti a zero per un attimo, lettura, poi rimette il profilo attivo).
+pub fn ensure_factory_curve() -> Result<Vec<(u32, u32)>, String> {
+    if let Some(c) = factory_curve() {
+        return Ok(c);
+    }
+    if !cfg!(target_os = "windows") {
+        return Err("Disponibile solo su Windows".into());
+    }
+    let cfg = load();
+    let punti = cfg
+        .profili
+        .iter()
+        .find(|p| p.nome == cfg.attivo && !cfg.attivo.is_empty())
+        .map(|p| p.punti.iter().map(|(mv, off)| ((mv * 1000.0).round() as u32, (off * 1000.0).round() as i32)).collect());
+    send(Request { nome: "lettura curva di fabbrica".into(), punti, rileva: true, ..Default::default() })?;
+    factory_curve().ok_or_else(|| "Curva di fabbrica non letta".to_string())
+}
+
+/// Scrive la richiesta, avvia l'attivita' con privilegi e aspetta l'esito.
+fn send(req: Request) -> Result<String, String> {
     let id = format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
     let req = Request { id: id.clone(), ..req };
     let dir = shared_dir();
@@ -195,8 +243,6 @@ pub fn apply(nome: &str) -> Result<String, String> {
             continue;
         }
         if o.ok {
-            cfg.attivo = nome.to_string();
-            let _ = save(&cfg);
             return Ok(o.msg);
         }
         return Err(o.msg);
@@ -251,12 +297,26 @@ fn apply_now(req: &Request) -> Result<String, String> {
         }
     }
     let nv = mct_core::nvapi::NvApi::new()?;
+    if req.rileva {
+        nv.write_deltas(0, None)?;
+        let c = nv.read_curve(0)?;
+        save_factory_curve(&c);
+        if let Some(p) = &req.punti {
+            nv.apply_curve(0, p)?;
+        }
+        return Ok("Curva di fabbrica letta".into());
+    }
     // Prima le memorie: SetPstates20 riporta la curva tensione/frequenza a quella di fabbrica,
     // quindi la curva si scrive dopo.
     let mem_note = req.mem_khz.map(|m| match nv.set_mem_delta(0, m) {
         Ok(k) => format!(", memorie {:+} MHz", k / 1000),
         Err(e) => format!(", memorie non applicate ({e})"),
     });
+    // Curva di fabbrica: scostamenti a zero, lettura (salvata per l'editor), poi il profilo.
+    nv.write_deltas(0, None)?;
+    if let Ok(c) = nv.read_curve(0) {
+        save_factory_curve(&c);
+    }
     let mut msg = match &req.punti {
         Some(p) => {
             let n = nv.apply_curve(0, p)?;
