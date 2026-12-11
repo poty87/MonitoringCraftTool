@@ -1,4 +1,6 @@
 # Test e compilazione su Windows per ogni pull request.
+# Produce anche l'installer di prova (scaricabile dalla pagina della run, sezione
+# "Artifacts"), senza pubblicare una release: la release parte solo con l'unione su main.
 name: CI
 
 on:
@@ -13,4 +15,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p mct-core
-      - run: cargo build -p monitoring-craft-tool
+      - name: Installer di prova
+        uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: src-tauri
+          args: --bundles nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-di-prova
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
