@@ -90,11 +90,20 @@
   add("Load", "P:\\ spazio usato", "%", 22.4);
   add("Data", "P:\\ spazio libero", "GB", 1450);
 
-  addHw("sys/net/ethernet", "Ethernet", "network", "Windows");
-  add("Throughput", "Download", "B/s", 3e6, 3e6, 25, 4e5);
-  add("Throughput", "Upload", "B/s", 3e5, 3e5, 19, 5e4);
-  add("Data", "Dati ricevuti", "GB", 48.2);
-  add("Data", "Dati inviati", "GB", 6.1);
+  addHw("lhm:/nic/ethernet", "Ethernet", "network", "LibreHardwareMonitor");
+  add("Throughput", "Upload Speed", "B/s", 3e5, 3e5, 19, 5e4);
+  add("Throughput", "Download Speed", "B/s", 3e6, 3e6, 25, 4e5);
+  add("Data", "Data Uploaded", "GB", 6.1);
+  add("Data", "Data Downloaded", "GB", 48.2);
+  add("Load", "Network Utilization", "%", 3, 2, 30, 0.5);
+  addHw("lhm:/nic/wifi", "Wi-Fi", "network", "LibreHardwareMonitor");
+  add("Throughput", "Upload Speed", "B/s", 2e4, 2e4, 13, 1e3);
+  add("Throughput", "Download Speed", "B/s", 1e5, 1e5, 17, 1e4);
+  for (const v of ["vEthernet (WSL)", "Bluetooth Network Connection", "Local Area Connection* 1"]) {
+    addHw("lhm:/nic/" + v, v, "network", "LibreHardwareMonitor");
+    add("Throughput", "Upload Speed", "B/s", 0);
+    add("Throughput", "Download Speed", "B/s", 0);
+  }
 
   addHw("llm/ollama", "Ollama", "llm", "Ollama");
   add("Load", "Processo CPU", "%", 4, 3, 20, 1);
@@ -141,8 +150,20 @@
       ] },
       log: log ? { active: true, ...log } : { active: false, rows: 0, bytes: 0, columns: 0 },
       log_error: null,
+      alarms: alarmRules.map((r) => {
+        const v = values[sensors.findIndex((x) => x.id === r.id)];
+        const st = alarmState.get(r.id) ?? {};
+        const on = r.op === ">" ? v >= r.value : v <= r.value;
+        if (on && !st.active) Object.assign(st, { active: true, since: t, snoozed_until: null });
+        if (!on) Object.assign(st, { active: false, since: null, snoozed_until: null });
+        if (st.snoozed_until && st.snoozed_until < t) st.snoozed_until = null;
+        alarmState.set(r.id, st);
+        return { id: r.id, active: !!st.active, snoozed_until: st.snoozed_until ?? null, since: st.since ?? null };
+      }),
     };
   };
+  let alarmRules = [];
+  const alarmState = new Map();
 
   window.DemoBackend = {
     async invoke(cmd, a = {}) {
@@ -172,6 +193,9 @@
         case "settings_export": return "C:\\Users\\poty\\Documents\\MonitoringCraftTool\\Backup\\MonitoringCraftTool_dashboard_demo.json";
         case "app_version": return "0.5.0";
         case "autostart_get": return autostart;
+        case "alarms_set": alarmRules = a.rules; return;
+        case "alarm_snooze": for (const [k, st] of alarmState) if ((!a.id || a.id === k) && st.active) st.snoozed_until = Date.now() + a.minutes * 60000; return;
+        case "net_adapters": return [{ name: "Ethernet", description: "Intel(R) Ethernet Controller I226-V", status: "Up" }, { name: "Wi-Fi", description: "Intel(R) Wi-Fi 7 BE200", status: "Disconnected" }];
         case "autostart_set": autostart = a.enabled; return autostart;
         case "check_update": return { current: "0.5.0", available: true, version: "0.5.1", notes: "Esempio di note di rilascio.", date: null };
         case "install_update": throw "Non disponibile nella modalità dimostrativa";
