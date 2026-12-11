@@ -823,10 +823,31 @@ fn autostart_set(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
     Ok(autostart_enabled(&app))
 }
 
+fn run_gpu_task(action: String) -> i32 {
+    if !matches!(action.as_str(), "GpuFissa" | "GpuAuto") {
+        return 2;
+    }
+    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else { return 1 };
+    let script = dir.join("scripts").join("profili.ps1");
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]).arg(&script).args(["-Action", &action]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    if cmd.spawn().is_ok() { 0 } else { 1 }
+}
+
 fn main() {
     // Modalita' con privilegi, avviata dall'attivita' pianificata: applica il profilo GPU ed esce.
     if std::env::args().any(|a| a == "--gpu-apply") {
         std::process::exit(gpuprof::run_elevated());
+    }
+    // Attivita' pianificate GpuFissa/GpuAuto: lancia profili.ps1 senza finestra ed esce subito
+    // (la sorveglianza di GpuFissa resta nello script e non deve vedere questo processo).
+    if let Some(i) = std::env::args().position(|a| a == "--gpu-task") {
+        std::process::exit(run_gpu_task(std::env::args().nth(i + 1).unwrap_or_default()));
     }
     let app = tauri::Builder::default()
         // Una sola istanza: riaprendo il programma si mostra la finestra gia' aperta.
@@ -907,7 +928,10 @@ fn main() {
             app.manage(AppState { settings, engine: engine.clone(), interval_ms: interval_ms.clone(), info, log_dir });
 
             let handle = app.handle().clone();
-            let mut checked_lhm = false;
+            // LHM all'avvio: se non risponde si prova ad accenderlo, fino a 3 volte a 20 s di distanza
+            // (dopo un riavvio del PC il sistema puo' essere ancora lento).
+            let mut lhm_tries = 0u32;
+            let mut lhm_next = Instant::now();
             std::thread::spawn(move || loop {
                 let started = Instant::now();
                 {
@@ -958,10 +982,13 @@ fn main() {
                             }
                         }
                     }
-                    if !checked_lhm {
-                        checked_lhm = true;
+                    if lhm_tries < 3 && Instant::now() >= lhm_next {
                         let lhm_ok = sample.sources.iter().any(|s| s.name == "LibreHardwareMonitor" && s.ok);
-                        if !lhm_ok && lhm::info().installed {
+                        if lhm_ok || !lhm::info().installed {
+                            lhm_tries = 3;
+                        } else {
+                            lhm_tries += 1;
+                            lhm_next = Instant::now() + Duration::from_secs(20);
                             if let Ok(script) = lhm_script(&handle) {
                                 let _ = lhm::start(&script);
                             }

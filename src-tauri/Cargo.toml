@@ -1,6 +1,6 @@
 [package]
 name = "monitoring-craft-tool"
-version = "0.10.3"
+version = "0.10.4"
 description = "MonitoringCraftTool - monitoraggio dei parametri del PC"
 edition = "2021"
 

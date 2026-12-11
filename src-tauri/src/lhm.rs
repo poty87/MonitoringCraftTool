@@ -55,10 +55,16 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-/// Avvia lo script senza privilegi (modalita' Start).
+pub const TASK: &str = "MonitoringCraftTool LibreHardwareMonitor";
+
+/// Avvia LHM: prima con l'attivita' pianificata (privilegi senza UAC), se non va con lo
+/// script senza privilegi (modalita' Start), che come ultima risorsa chiede l'UAC.
 pub fn start(script: &Path) -> Result<(), String> {
     if !cfg!(target_os = "windows") {
         return Err("Disponibile solo su Windows".into());
+    }
+    if hidden(Command::new("schtasks.exe").args(["/Run", "/TN", TASK])).output().is_ok_and(|o| o.status.success()) {
+        return Ok(());
     }
     hidden(Command::new("powershell.exe").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(script).args(["-Mode", "Start"]))
         .spawn()
