@@ -41,6 +41,28 @@ impl LhmSource {
         }
     }
 
+    /// Imposta una ventola controllabile (id del catalogo, "lhm:/...") a una percentuale,
+    /// o la restituisce al controllo predefinito (BIOS) con `None`.
+    pub fn set_control(&self, id: &str, pct: Option<f64>) -> Result<(), String> {
+        let sid = id.strip_prefix("lhm:").ok_or_else(|| format!("{id}: non e' una ventola di LHM"))?;
+        let base = self.url.trim_end_matches("data.json");
+        let value = pct.map(|v| format!("{v:.0}")).unwrap_or_else(|| "null".into());
+        let enc: String = sid
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        let url = format!("{base}Sensor?action=Set&id={enc}&value={value}");
+        let mut r = self.http.get(&url).call().map_err(|e| e.to_string())?;
+        let body = r.body_mut().read_to_string().unwrap_or_default();
+        if body.contains("\"fail\"") {
+            return Err(body);
+        }
+        Ok(())
+    }
+
     pub fn collect(&mut self, c: &mut Collect) {
         if self.retry_at.is_some_and(|t| Instant::now() < t) {
             return;

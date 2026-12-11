@@ -79,6 +79,7 @@ const ICONS = {
   llm: '<path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5z"/>',
   other: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
   log: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/>',
+  profiles: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
 };
 const TABS = [
@@ -92,6 +93,7 @@ const TABS = [
   { id: "llm", label: "LLM", kind: "llm" },
   { id: "other", label: "Altro", kind: "other", hideEmpty: true },
   { sep: true },
+  { id: "profiles", label: "Profili" },
   { id: "log", label: "Registrazione" },
   { id: "settings", label: "Impostazioni" },
 ];
@@ -202,6 +204,7 @@ async function onSample(s) {
   updateAlarms(s.alarms);
   renderSources(s.sources);
   updateRecBadge(s.log);
+  updateFansLive(s);
 }
 
 // ------------------------------------------------------------------ barra laterale
@@ -245,6 +248,7 @@ function renderView() {
   if (tab.id === "dashboard") renderDashboard();
   else if (tab.id === "log") renderLog();
   else if (tab.id === "settings") renderSettings();
+  else if (tab.id === "profiles") renderProfiles();
   else renderKind(tab.kind);
   ensureSeries([...watchedIds()]).then(updateView);
   updateView();
@@ -941,6 +945,309 @@ function renderSettings() {
   });
 }
 
+// ------------------------------------------------------------------ profili d'uso
+let profState = null, modeState = null, modeBusy = null, profMsg = null;
+async function loadProfiles() {
+  [profState, modeState] = await Promise.all([api.invoke("profiles_state").catch(() => null), api.invoke("modes_get").catch(() => null)]);
+  if (activeTab === "profiles") updateProfiles();
+}
+function renderProfiles() {
+  view.innerHTML = `<section class="card"><div class="card-head"><h2>Modalità d'uso</h2></div>
+      <div class="modes">
+        <button class="mode-btn" data-mode="gioco"><b>Modalità gioco</b><span>Scarica il modello LLM e libera la VRAM; la GPU torna alle frequenze automatiche.</span></button>
+        <button class="mode-btn" data-mode="ia"><b>Modalità IA</b><span>Avvia il server dei modelli e carica l'LLM per lavorare con i modelli locali.</span></button>
+      </div>
+      <div class="prof-msg" id="mode-msg"></div>
+    </section>
+    <section class="card"><div class="card-head"><h2>GPU a frequenze fisse</h2></div>
+      <div class="gpu-lock">
+        <button class="mode-btn" id="gpu-btn"><b>GPU a frequenze fisse</b><span id="gpu-sub"></span></button>
+        <div class="gpu-fields">
+          <label>Core <input type="number" id="gpu-core" min="300" max="4000" step="15" placeholder="curva"> MHz</label>
+          <label>Memorie <input type="number" id="gpu-mem" min="300" max="15000" step="1" placeholder="massimo"> MHz</label>
+          <button id="gpu-save">Salva valori</button>
+        </div>
+      </div>
+      <label class="chk"><input type="checkbox" id="gpu-auto"> Automatico: frequenze fisse solo mentre un LLM lavora</label>
+      <p class="help">Con l'automatico attivo l'app blocca le frequenze appena un llama-server (Unsloth Studio, PCA, DCR...)
+        inizia a elaborare una richiesta o a usare la GPU, e le sblocca 20 secondi dopo che ha finito. Non tocca un blocco messo a mano.</p>
+      <p class="help">Durante la generazione dei token il driver NVIDIA tiene la GPU in risparmio energetico (core e memorie bassi):
+        bloccando le frequenze la scrittura con llama.cpp è circa il 30% più veloce. A vuoto però la scheda consuma molto di più,
+        quindi va sbloccata quando l'LLM non lavora. Il blocco
+        sparisce al riavvio di Windows e viene tolto da solo se MonitoringCraftTool si chiude o va in crash.
+        <b>Lasciando vuoto il campo Core il blocco segue il profilo di Afterburner attivo</b>: il driver si ferma al punto più alto
+        della sua curva tensione/frequenza (con il Profilo 1 circa 1965 MHz, con i profili a 850–875 mV circa 1845).
+        Scrivi un valore solo se vuoi una frequenza più bassa di quella del profilo.</p>
+      <div class="prof-msg" id="gpu-msg"></div>
+    </section>
+    <section class="card"><div class="card-head"><h2>Ventole</h2></div>
+      <div class="fan-btns" id="fan-btns"></div>
+      <div class="prof-msg bad" id="fan-err"></div>
+      <div class="fan-edit-head">
+        <label>Modifica il profilo <select id="fan-prof"></select></label>
+        <button id="fan-new">Nuovo profilo</button>
+        <button id="fan-ren">Rinomina</button>
+        <button id="fan-del">Elimina</button>
+      </div>
+      <div id="fan-list"></div>
+      <div class="row-btns" style="margin-top:12px"><button class="primary" id="fan-save">Salva il profilo</button></div>
+      <div class="prof-msg" id="fan-msg"></div>
+      <p class="help">Le ventole sono quelle che LibreHardwareMonitor sa comandare (scheda madre e GPU). Per ognuna scegli la temperatura
+        che la guida e i punti della curva: sotto il primo punto resta al primo valore, sopra l'ultimo all'ultimo; quando la temperatura
+        scende rallenta piano (2% al secondo). Le ventole non spuntate restano al BIOS. Se la temperatura scelta sparisce, la ventola va al 100%.
+        Chiudendo l'app tutte le ventole tornano al BIOS. <b>Disattiva il controllo ventole di Armoury Crate (Fan Xpert)</b>,
+        altrimenti i due programmi si contendono le ventole.</p>
+    </section>
+    <section class="card"><div class="card-head"><h2>Curva tensione/frequenza della GPU</h2></div>
+      <div class="row-btns"><button id="vf-read">Leggi la curva dal driver</button>
+        <label>Confronta con <select id="vf-ab"></select></label></div>
+      <canvas id="vf-chart" class="vf-chart" width="900" height="320"></canvas>
+      <div class="help" id="vf-info"></div>
+      <p class="help">Per ora l'app <b>legge soltanto</b>: la curva attiva nel driver e i profili salvati da Afterburner, per verificare
+        che i valori coincidano. Quando lo confermi sul tuo PC, nel passo successivo arriva l'applicazione dei profili dall'app.</p>
+    </section>
+    <section class="card"><div class="card-head"><h2>Script delle modalità</h2></div>
+      <p class="help">Ogni modalità esegue uno script PowerShell con i tuoi permessi, compresi i messaggi di conferma che mostra.
+        Gli script restano dove sono: qui scegli solo quale avviare. La modalità gioco, alla fine, riporta comunque la GPU in automatico.</p>
+      <label class="path-row">Modalità gioco <input type="text" id="sc-gioco" placeholder="C:\\...\\modalita-gioco.ps1"></label>
+      <label class="path-row">Modalità IA <input type="text" id="sc-ia" placeholder="C:\\...\\modalita-ai.ps1"></label>
+      <div class="row-btns"><button id="sc-save">Salva percorsi</button></div>
+      <div class="prof-msg" id="sc-msg"></div>
+    </section>`;
+  const say = (id, t, ok) => { const m = $(id); m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; };
+  view.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", async () => {
+    if (modeBusy) return;
+    modeBusy = b.dataset.mode; profMsg = null; updateProfiles();
+    try { say("mode-msg", await api.invoke("mode_apply", { mode: modeBusy }), true); }
+    catch (e) { say("mode-msg", String(e), false); }
+    modeBusy = null;
+    await loadProfiles();
+  }));
+  $("gpu-btn").addEventListener("click", async () => {
+    if (modeBusy) return;
+    modeBusy = "gpu"; updateProfiles();
+    try { profState = await api.invoke("profiles_run", { action: profState?.gpu_locked ? "GpuAuto" : "GpuFissa" }); say("gpu-msg", profState.last_result, true); }
+    catch (e) { say("gpu-msg", String(e), false); }
+    modeBusy = null;
+    await loadProfiles();
+  });
+  $("gpu-auto").addEventListener("change", async (e) => {
+    try { modeState = await api.invoke("modes_set_gpu_auto", { enabled: e.target.checked }); say("gpu-msg", e.target.checked ? "Blocco automatico attivo." : "Blocco automatico spento.", true); }
+    catch (err) { e.target.checked = !e.target.checked; say("gpu-msg", String(err), false); }
+  });
+  $("gpu-save").addEventListener("click", async () => {
+    const n = (id) => { const v = parseInt($(id).value, 10); return Number.isFinite(v) && v > 0 ? v : null; };
+    try { await api.invoke("profiles_set_gpu", { core: n("gpu-core"), mem: n("gpu-mem") }); say("gpu-msg", "Valori salvati: valgono dal prossimo blocco.", true); }
+    catch (e) { say("gpu-msg", String(e), false); }
+  });
+  $("sc-save").addEventListener("click", async () => {
+    try { modeState = { ...modeState, ...(await api.invoke("modes_set_scripts", { gioco: $("sc-gioco").value, ia: $("sc-ia").value })) }; say("sc-msg", "Percorsi salvati.", true); updateProfiles(); }
+    catch (e) { say("sc-msg", String(e), false); }
+  });
+  updateProfiles(true);
+  loadProfiles().then(() => updateProfiles(true));
+  initFans();
+  initVf();
+}
+
+// ------------------------------------------------------------------ ventole
+let fanCfg = { attivo: "", profili: [] }, fanEdit = null, fanLive = [];
+const DEFAULT_POINTS = [[30, 25], [50, 35], [65, 55], [75, 80], [85, 100]];
+function fanControls() { return (catalog.sensors ?? []).filter((m) => m.category === "Control"); }
+function tempSensors() { return (catalog.sensors ?? []).filter((m) => m.category === "Temperature"); }
+function sensorLabel(m) { const h = hwById.get(m.hw); return `${h ? h.name + " · " : ""}${m.name}`; }
+async function initFans() {
+  fanCfg = await api.invoke("fans_get").catch(() => ({ attivo: "", profili: [] }));
+  if (!fanCfg.profili.find((p) => p.nome === fanEdit)) fanEdit = fanCfg.attivo || fanCfg.profili[0]?.nome || null;
+  renderFanButtons(); renderFanEditor();
+  const say = (t, ok) => { const m = $("fan-msg"); m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; };
+  $("fan-prof").addEventListener("change", (e) => { fanEdit = e.target.value; renderFanEditor(); });
+  $("fan-new").addEventListener("click", () => {
+    let n = 1; while (fanCfg.profili.some((p) => p.nome === `Profilo ${n}`)) n++;
+    fanCfg.profili.push({ nome: `Profilo ${n}`, ventole: {} });
+    fanEdit = `Profilo ${n}`; renderFanEditor(); say("Nuovo profilo: scegli le ventole e salva.", true);
+  });
+  $("fan-ren").addEventListener("click", () => {
+    const p = fanCfg.profili.find((q) => q.nome === fanEdit); if (!p) return;
+    const box = $("fan-prof").parentElement;
+    if (box.querySelector("input")) return;
+    const inp = document.createElement("input"); inp.type = "text"; inp.value = p.nome; inp.className = "fan-name";
+    box.appendChild(inp); inp.focus();
+    inp.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      const v = inp.value.trim();
+      if (!v || fanCfg.profili.some((q) => q !== p && q.nome === v)) { say("Nome vuoto o già usato.", false); return; }
+      if (fanCfg.attivo === p.nome) fanCfg.attivo = v;
+      p.nome = v; fanEdit = v; inp.remove(); renderFanEditor(); renderFanButtons(); say("Rinominato: ricordati di salvare.", true);
+    });
+  });
+  $("fan-del").addEventListener("click", async () => {
+    if (!fanEdit) return;
+    fanCfg.profili = fanCfg.profili.filter((p) => p.nome !== fanEdit);
+    if (fanCfg.attivo === fanEdit) fanCfg.attivo = "";
+    try { fanCfg = await api.invoke("fans_save", { config: fanCfg }); fanEdit = fanCfg.profili[0]?.nome ?? null; renderFanButtons(); renderFanEditor(); say("Profilo eliminato.", true); }
+    catch (e) { say(String(e), false); }
+  });
+  $("fan-save").addEventListener("click", async () => {
+    try { fanCfg = await api.invoke("fans_save", { config: fanCfg }); renderFanButtons(); renderFanEditor(); say(fanCfg.attivo === fanEdit ? "Salvato e applicato." : "Salvato. Premi il bottone del profilo per attivarlo.", true); }
+    catch (e) { say(String(e), false); }
+  });
+}
+function renderFanButtons() {
+  const box = $("fan-btns"); if (!box) return;
+  const items = [{ nome: "", label: "Automatiche (BIOS)" }, ...fanCfg.profili.map((p) => ({ nome: p.nome, label: p.nome }))];
+  box.innerHTML = items.map((i) => `<button class="mode-btn small ${fanCfg.attivo === i.nome ? "on" : ""}" data-fan="${esc(i.nome)}"><b>${esc(i.label)}</b></button>`).join("");
+  box.querySelectorAll("[data-fan]").forEach((b) => b.addEventListener("click", async () => {
+    try { fanCfg = await api.invoke("fans_activate", { name: b.dataset.fan }); renderFanButtons(); }
+    catch (e) { $("fan-err").textContent = String(e); }
+  }));
+}
+function renderFanEditor() {
+  const sel = $("fan-prof"); if (!sel) return;
+  sel.innerHTML = fanCfg.profili.map((p) => `<option ${p.nome === fanEdit ? "selected" : ""}>${esc(p.nome)}</option>`).join("") || "<option disabled selected>nessun profilo</option>";
+  const prof = fanCfg.profili.find((p) => p.nome === fanEdit);
+  const list = $("fan-list");
+  ["fan-ren", "fan-del", "fan-save"].forEach((id) => ($(id).disabled = !prof));
+  if (!prof) { list.innerHTML = `<p class="help">Crea un profilo con <b>Nuovo profilo</b>.</p>`; return; }
+  const ctrls = fanControls();
+  if (!ctrls.length) { list.innerHTML = `<p class="help">Nessuna ventola controllabile: serve LibreHardwareMonitor attivo e una scheda madre/GPU supportata.</p>`; return; }
+  const temps = tempSensors();
+  list.innerHTML = ctrls.map((c) => {
+    const cur = prof.ventole[c.id];
+    const pts = cur?.punti?.length ? cur.punti : DEFAULT_POINTS;
+    const guess = cur?.sensore ?? (temps.find((t) => t.hw === c.hw) ?? temps.find((t) => /cpu|core|package|tctl/i.test(t.name)) ?? temps[0])?.id;
+    return `<div class="fan-row ${cur ? "" : "off"}" data-ctrl="${esc(c.id)}">
+      <div class="fan-top">
+        <label class="chk"><input type="checkbox" class="fan-on" ${cur ? "checked" : ""}> ${esc(sensorLabel(c))}</label>
+        <span class="fan-now" data-now="${esc(c.id)}"></span>
+      </div>
+      <div class="fan-body">
+        <label>Guidata da <select class="fan-src">${temps.map((t) => `<option value="${esc(t.id)}" ${t.id === guess ? "selected" : ""}>${esc(sensorLabel(t))}</option>`).join("")}</select></label>
+        <div class="fan-pts">${pts.map((p, i) => `<span><input type="number" class="pt-t" data-i="${i}" value="${p[0]}" min="0" max="110">°C
+          <input type="number" class="pt-v" data-i="${i}" value="${p[1]}" min="15" max="100">%</span>`).join("")}</div>
+        <svg class="fan-svg" viewBox="0 0 300 120" data-svg="${esc(c.id)}"></svg>
+      </div>
+    </div>`;
+  }).join("");
+  const sync = (row) => {
+    const id = row.dataset.ctrl;
+    if (!row.querySelector(".fan-on").checked) { delete prof.ventole[id]; row.classList.add("off"); return; }
+    row.classList.remove("off");
+    const ts = [...row.querySelectorAll(".pt-t")].map((x) => +x.value), vs = [...row.querySelectorAll(".pt-v")].map((x) => +x.value);
+    prof.ventole[id] = { sensore: row.querySelector(".fan-src").value, punti: ts.map((t, i) => [t, Math.max(15, Math.min(100, vs[i]))]).sort((a, b) => a[0] - b[0]) };
+    drawFanCurve(id);
+  };
+  list.querySelectorAll(".fan-row").forEach((row) => {
+    row.addEventListener("input", () => sync(row));
+    row.addEventListener("change", () => sync(row));
+    drawFanCurve(row.dataset.ctrl);
+  });
+}
+function fanInterp(pts, t) {
+  const p = [...pts].sort((a, b) => a[0] - b[0]);
+  if (!p.length) return 100;
+  if (t <= p[0][0]) return Math.max(15, p[0][1]);
+  if (t >= p[p.length - 1][0]) return Math.max(15, p[p.length - 1][1]);
+  for (let i = 0; i < p.length - 1; i++) if (t <= p[i + 1][0]) return Math.max(15, p[i][1] + (p[i + 1][1] - p[i][1]) * (t - p[i][0]) / (p[i + 1][0] - p[i][0] || 1));
+  return 100;
+}
+function drawFanCurve(id) {
+  const svg = document.querySelector(`svg[data-svg="${CSS.escape(id)}"]`); if (!svg) return;
+  const row = svg.closest(".fan-row");
+  const ts = [...row.querySelectorAll(".pt-t")].map((x) => +x.value), vs = [...row.querySelectorAll(".pt-v")].map((x) => +x.value);
+  const pts = ts.map((t, i) => [t, vs[i]]).sort((a, b) => a[0] - b[0]);
+  const X = (t) => 20 + (Math.max(20, Math.min(100, t)) - 20) / 80 * 270, Y = (v) => 110 - v;
+  const line = [[20, pts[0]?.[1] ?? 100], ...pts, [100, pts[pts.length - 1]?.[1] ?? 100]].map((p) => `${X(p[0]).toFixed(1)},${Y(Math.max(15, p[1])).toFixed(1)}`).join(" ");
+  const src = row.querySelector(".fan-src").value, t = valueOf(src);
+  const mark = Number.isFinite(t) ? `<circle cx="${X(t)}" cy="${Y(fanInterp(pts, t))}" r="4" class="fan-dot"/>` : "";
+  svg.innerHTML = `<line x1="20" y1="110" x2="290" y2="110" class="ax"/><line x1="20" y1="10" x2="20" y2="110" class="ax"/>
+    <text x="22" y="119" class="tk">20°</text><text x="140" y="119" class="tk">60°</text><text x="270" y="119" class="tk">100°</text>
+    <text x="2" y="14" class="tk">100%</text><polyline points="${line}" class="fan-line"/>${pts.map((p) => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="2.5" class="fan-pt"/>`).join("")}${mark}`;
+}
+function updateFansLive(s) {
+  if (activeTab !== "profiles" || !$("fan-list")) return;
+  $("fan-err").textContent = s.fan_error ?? "";
+  for (const el of document.querySelectorAll("[data-now]")) {
+    const id = el.dataset.now, v = valueOf(id), st = (s.fans ?? []).find((f) => f.id === id);
+    el.textContent = `ora ${Number.isFinite(v) ? Math.round(v) + "%" : "–"}${st ? ` · obiettivo ${Math.round(st.target)}%${st.temp != null ? ` a ${st.temp.toFixed(0)}°C` : ""}` : ""}`;
+    drawFanCurve(id);
+  }
+}
+
+// ------------------------------------------------------------------ curva GPU
+let vfInfo = null;
+function initVf() {
+  $("vf-read").addEventListener("click", readVf);
+  $("vf-ab").addEventListener("change", drawVf);
+  if (vfInfo) { fillVfSelect(); drawVf(); } else readVf();
+}
+async function readVf() {
+  $("vf-info").textContent = "Lettura in corso…";
+  vfInfo = await api.invoke("gpu_curve_info").catch((e) => ({ curve_error: String(e), nvml: {}, ab_profiles: [] }));
+  fillVfSelect(); drawVf();
+}
+function fillVfSelect() {
+  const sel = $("vf-ab"); if (!sel) return;
+  const name = (n) => n === "Startup" ? "Afterburner: profilo all'avvio" : n === "Defaults" ? "Afterburner: curva di fabbrica" : `Afterburner: ${n.replace("Profile", "Profilo ")}`;
+  sel.innerHTML = `<option value="">nessun profilo</option>` + (vfInfo?.ab_profiles ?? []).map((p, i) =>
+    `<option value="${i}" ${p.name === "Startup" ? "selected" : ""}>${esc(name(p.name))} (${Math.round(p.max_mhz)} MHz a ${Math.round(p.max_mv)} mV${p.power_limit ? `, PL ${p.power_limit}%` : ""})</option>`).join("");
+}
+function drawVf() {
+  const cv = $("vf-chart"); if (!cv || !vfInfo) return;
+  const ctx = cv.getContext("2d"), W = cv.width, H = cv.height, css = getComputedStyle(document.body);
+  const col = (v, d) => css.getPropertyValue(v).trim() || d;
+  ctx.clearRect(0, 0, W, H);
+  const cur = (vfInfo.curve?.points ?? []).map((p) => [p.uv / 1000, p.khz / 1000]);
+  const ab = vfInfo.ab_profiles?.[+$("vf-ab").value];
+  const abPts = $("vf-ab").value === "" || !ab ? [] : ab.points.map((p) => [p.mv, p.base + p.offset]);
+  const all = [...cur, ...abPts];
+  const x0 = 700, x1 = 1100, y0 = 0, y1 = Math.max(2200, ...all.map((p) => p[1] + 50));
+  const L = 50, R = W - 10, T = 10, B = H - 30;
+  const X = (v) => L + (v - x0) / (x1 - x0) * (R - L), Y = (f) => B - (f - y0) / (y1 - y0) * (B - T);
+  ctx.strokeStyle = col("--border", "#444"); ctx.fillStyle = col("--text-secondary", "#999"); ctx.font = "12px sans-serif"; ctx.lineWidth = 1;
+  for (let v = 700; v <= 1100; v += 50) { ctx.beginPath(); ctx.moveTo(X(v), T); ctx.lineTo(X(v), B); ctx.stroke(); ctx.fillText(`${v} mV`, X(v) - 18, H - 10); }
+  for (let f = 0; f <= y1; f += 250) { ctx.beginPath(); ctx.moveTo(L, Y(f)); ctx.lineTo(R, Y(f)); ctx.stroke(); ctx.fillText(`${f}`, 4, Y(f) + 4); }
+  const plot = (pts, color, w) => { const p = pts.filter((q) => q[0] >= x0 && q[0] <= x1); if (!p.length) return; ctx.strokeStyle = color; ctx.lineWidth = w; ctx.beginPath(); p.forEach((q, i) => (i ? ctx.lineTo(X(q[0]), Y(q[1])) : ctx.moveTo(X(q[0]), Y(q[1])))); ctx.stroke(); };
+  plot(abPts, col("--warning", "#e0a000"), 2);
+  plot(cur, col("--accent", "#3b82f6"), 2.5);
+  const n = vfInfo.nvml ?? {}, c = vfInfo.curve;
+  let maxCur = null; for (const p of cur) if (!maxCur || p[1] > maxCur[1] + 0.5) maxCur = p;
+  $("vf-info").innerHTML = [
+    c ? `<b style="color:${col("--accent", "#3b82f6")}">Driver</b> (${esc(c.gpu)}): ${c.points.length} punti, massimo ${maxCur ? `${Math.round(maxCur[1])} MHz a ${Math.round(maxCur[0])} mV` : "–"}.`
+      : `Curva dal driver non leggibile: ${esc(vfInfo.curve_error ?? "?")}`,
+    ab ? `<b style="color:${col("--warning", "#e0a000")}">Afterburner</b>: massimo ${Math.round(ab.max_mhz)} MHz a ${Math.round(ab.max_mv)} mV, memorie +${ab.mem_offset ?? 0} MHz, limite di potenza ${ab.power_limit ?? "–"}%.` : "",
+    `Regolazioni NVML: core ${n.gpc_offset_mhz ?? "–"} MHz, memorie ${n.mem_offset_mhz ?? "–"} MHz, limite di potenza ${n.power_limit_w ?? "–"} W (fabbrica ${n.power_default_w ?? "–"} W, da ${n.power_min_w ?? "–"} a ${n.power_max_w ?? "–"} W)${n.error ? ` · ${esc(n.error)}` : ""}.`,
+    vfInfo.dump ? `Copia dei dati: <code>${esc(vfInfo.dump)}</code>` : "",
+  ].filter(Boolean).join("<br>");
+}
+function updateProfiles(fillInputs) {
+  if (activeTab !== "profiles" || !$("gpu-btn")) return;
+  const busy = modeBusy ?? modeState?.running;
+  view.querySelectorAll("[data-mode]").forEach((b) => {
+    const m = b.dataset.mode;
+    b.classList.toggle("on", modeState?.attiva === m);
+    b.classList.toggle("busy", busy === m);
+    b.disabled = !!busy;
+  });
+  const g = $("gpu-btn");
+  g.classList.toggle("on", !!profState?.gpu_locked);
+  g.classList.toggle("busy", busy === "gpu");
+  g.disabled = !!busy;
+  $("gpu-auto").checked = !!modeState?.gpu_auto;
+  $("gpu-sub").textContent = profState?.gpu_locked && profState.follows_curve
+    ? "Attiva: al massimo della curva del profilo di Afterburner. Clic per tornare in automatico."
+    : profState?.gpu_locked
+    ? `Attiva: core ${profState.gpu_mhz} MHz, memorie ${profState.mem_mhz} MHz. Clic per tornare in automatico.`
+    : "Spenta: la GPU regola da sola le frequenze. Clic per bloccarle.";
+  if (fillInputs) {
+    const [c, m] = (profState?.gpu_target ?? "").split(",");
+    $("gpu-core").value = +c > 0 ? c : "";
+    $("gpu-mem").value = +m > 0 ? m : "";
+    $("sc-gioco").value = modeState?.gioco ?? "";
+    $("sc-ia").value = modeState?.ia ?? "";
+  }
+}
+
 async function loadBackups() {
   const t = $("bk-list");
   if (!t) return;
@@ -1099,4 +1406,6 @@ $("upd-badge").addEventListener("click", () => setTab("settings"));
   buildNav();
   renderView();
   api.listen("sample", (ev) => onSample(ev.payload));
+  api.listen("profiles", (ev) => { profState = ev.payload; updateProfiles(); });
+  api.listen("modes", (ev) => { modeState = ev.payload; updateProfiles(); });
 })();

@@ -10,8 +10,10 @@
 //! - `sources::nvml`: driver NVIDIA (GPU)
 //! - `sources::llm`: Ollama, LM Studio, llama.cpp
 
+pub mod fans;
 pub mod history;
 pub mod logger;
+pub mod nvapi;
 pub mod sources;
 
 use serde::Serialize;
@@ -133,6 +135,8 @@ pub struct Sample {
     pub sources: Vec<SourceStatus>,
     pub processes: Vec<ProcStats>,
     pub llm: sources::llm::LlmStatus,
+    /// true se un llama-server sta lavorando (richiesta in corso o core GPU usato dal processo)
+    pub llm_busy: bool,
 }
 
 pub struct Monitor {
@@ -145,6 +149,7 @@ pub struct Monitor {
     last_slow: Option<Instant>,
     processes: Vec<ProcStats>,
     llm_status: sources::llm::LlmStatus,
+    llm_busy: bool,
 }
 
 impl Default for Monitor {
@@ -168,6 +173,7 @@ impl Monitor {
             last_slow: None,
             processes: vec![],
             llm_status: Default::default(),
+            llm_busy: false,
         }
     }
 
@@ -177,6 +183,11 @@ impl Monitor {
 
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Imposta (o restituisce al BIOS) una ventola tramite LibreHardwareMonitor.
+    pub fn set_fan(&self, id: &str, pct: Option<f64>) -> Result<(), String> {
+        self.lhm.set_control(id, pct)
     }
 
     pub fn reset_minmax(&mut self) {
@@ -207,6 +218,7 @@ impl Monitor {
             self.last_slow = Some(Instant::now());
             self.processes = self.sys.refresh_processes();
             self.llm_status = self.llm.poll(&self.sys);
+            self.llm_busy = self.compute_llm_busy();
         }
         self.llm.collect(&self.llm_status, &mut c);
 
@@ -249,6 +261,22 @@ impl Monitor {
             ],
             processes: self.processes.clone(),
             llm: self.llm_status.clone(),
+            llm_busy: self.llm_busy,
         }
+    }
+
+    /// Un LLM sta lavorando se un server llama.cpp ha una richiesta in corso, oppure
+    /// (per i server che non lo dicono) se un llama-server usa il core della GPU.
+    fn compute_llm_busy(&self) -> bool {
+        let requests = self
+            .llm_status
+            .runtimes
+            .iter()
+            .any(|r| r.name.starts_with("llama.cpp") && r.request.as_ref().is_some_and(|q| q.processing));
+        if requests {
+            return true;
+        }
+        let pids: Vec<u32> = self.sys.llama_servers().iter().map(|s| s.0).collect();
+        !pids.is_empty() && self.nvml.processes_sm_util(&pids).is_some_and(|u| u >= 20)
     }
 }

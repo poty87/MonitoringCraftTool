@@ -245,3 +245,46 @@ details.others[open] > summary { margin-bottom: 10px; }
 .alarm-bar .al .tx { flex: 1; min-width: 0; }
 .alarm-bar .al .hw { color: var(--text-secondary); }
 .alarm-bar .al .st { color: var(--text-secondary); font-size: 12px; }
+
+/* ---------- profili d'uso */
+.modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.mode-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; padding: 16px 18px; border-radius: 10px; min-height: 92px; }
+.mode-btn b { font-size: 15px; }
+.mode-btn span { color: var(--text-secondary); font-size: 13px; line-height: 1.5; }
+.mode-btn.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.mode-btn.on b::after { content: "  ● attiva"; color: var(--good); font-size: 12px; font-weight: 600; }
+.mode-btn.busy b::after { content: "  in corso…"; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.mode-btn:disabled { opacity: .7; cursor: progress; }
+.gpu-lock { display: grid; grid-template-columns: minmax(260px, 1fr) auto; gap: 16px; align-items: center; margin-bottom: 8px; }
+.gpu-fields { display: flex; flex-direction: column; gap: 8px; }
+.gpu-fields label, .path-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.gpu-fields input { width: 90px; }
+.path-row { margin-bottom: 8px; }
+.path-row input { flex: 1; }
+.gpu-fields input, .path-row input { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; color: var(--text-primary); }
+.prof-msg { font-size: 13px; margin-top: 10px; min-height: 1em; }
+.prof-msg.ok { color: var(--good); }
+.prof-msg.bad { color: var(--critical); }
+
+.fan-btns { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.mode-btn.small { min-height: 0; padding: 10px 16px; }
+.fan-edit-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 14px 0 10px; font-size: 13px; }
+.fan-edit-head select, .fan-name, .fan-body select, .fan-pts input, .row-btns select { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; color: var(--text-primary); }
+.fan-name { margin-left: 8px; }
+.fan-row { border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; margin-bottom: 10px; }
+.fan-row.off .fan-body { display: none; }
+.fan-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.fan-now { color: var(--text-secondary); font-size: 12px; }
+.fan-body { display: grid; grid-template-columns: 1fr 300px; gap: 6px 16px; align-items: start; font-size: 13px; margin-top: 6px; }
+.fan-body > label { grid-column: 1; display: flex; gap: 8px; align-items: center; }
+.fan-body select { max-width: 380px; }
+.fan-pts { grid-column: 1; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.fan-pts input { width: 58px; }
+.fan-svg { grid-column: 2; grid-row: 1 / span 2; width: 300px; height: 120px; }
+.fan-svg .ax { stroke: var(--border); }
+.fan-svg .tk { fill: var(--text-secondary); font-size: 9px; }
+.fan-svg .fan-line { fill: none; stroke: var(--accent); stroke-width: 2; }
+.fan-svg .fan-pt { fill: var(--accent); }
+.fan-svg .fan-dot { fill: var(--warning, #e0a000); }
+.vf-chart { width: 100%; height: auto; margin: 10px 0; background: var(--surface-2); border-radius: 8px; }
+.row-btns label { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; }
