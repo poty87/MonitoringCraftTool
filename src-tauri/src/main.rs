@@ -316,17 +316,52 @@ async fn profiles_run(action: String, app: tauri::AppHandle) -> Result<profiles:
 struct ModesOut {
     #[serde(flatten)]
     cfg: profiles::ModeConfig,
+    /// Modalita' in corso ("gioco"/"ia") e a che punto e'.
     running: Option<String>,
+    fase: Option<String>,
+    /// Il profiles.json di local_llm.py esiste nella posizione solita.
+    preset_file: Option<String>,
 }
 
 #[tauri::command]
 fn modes_get() -> ModesOut {
-    ModesOut { cfg: profiles::modes(), running: profiles::running() }
+    let r = profiles::running();
+    let f = profiles::default_presets_file();
+    ModesOut {
+        cfg: profiles::modes(),
+        running: r.as_ref().map(|r| r.0.clone()),
+        fase: r.map(|r| r.1),
+        preset_file: f.is_file().then(|| f.display().to_string()),
+    }
+}
+
+#[derive(Serialize)]
+struct ModelsOut {
+    #[serde(flatten)]
+    modes: ModesOut,
+    loaded: Vec<String>,
+}
+
+/// Rilegge da Unsloth Studio i modelli installati e quelli caricati.
+#[tauri::command]
+async fn modes_models(app: tauri::AppHandle) -> Result<ModelsOut, String> {
+    let (_, loaded) = tauri::async_runtime::spawn_blocking(profiles::refresh_models).await.map_err(|e| e.to_string())??;
+    refresh_tray_menu(&app);
+    Ok(ModelsOut { modes: modes_get(), loaded })
 }
 
 #[tauri::command]
-fn modes_set_scripts(gioco: String, ia: String) -> Result<profiles::ModeConfig, String> {
-    profiles::set_scripts(gioco, ia)
+fn modes_set_ia(preset: Option<String>, model: Option<String>, app: tauri::AppHandle) -> Result<ModesOut, String> {
+    profiles::set_ia_choice(preset, model)?;
+    refresh_tray_menu(&app);
+    Ok(modes_get())
+}
+
+#[tauri::command]
+fn modes_import(path: Option<String>, app: tauri::AppHandle) -> Result<ModesOut, String> {
+    profiles::import_presets(path)?;
+    refresh_tray_menu(&app);
+    Ok(modes_get())
 }
 
 #[tauri::command]
@@ -341,9 +376,29 @@ async fn mode_apply(mode: String, app: tauri::AppHandle) -> Result<String, Strin
     apply_mode(app, mode).await
 }
 
+/// Domande e avanzamento delle modalita': finestre di Windows e aggiornamenti all'interfaccia.
+struct TauriModeUi(tauri::AppHandle);
+
+impl profiles::ModeUi for TauriModeUi {
+    fn ask(&self, title: &str, question: &str) -> bool {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        self.0
+            .dialog()
+            .message(question)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::YesNo)
+            .blocking_show()
+    }
+    fn progress(&self, _text: &str) {
+        let _ = self.0.emit("modes", modes_get());
+    }
+}
+
 /// Applica la modalita' gioco o IA e avvisa interfaccia e tray.
 async fn apply_mode(app: tauri::AppHandle, mode: String) -> Result<String, String> {
-    let res = tauri::async_runtime::spawn_blocking(move || profiles::apply_mode(&mode)).await.map_err(|e| e.to_string())?;
+    let ui = TauriModeUi(app.clone());
+    let res = tauri::async_runtime::spawn_blocking(move || profiles::apply_mode(&mode, &ui)).await.map_err(|e| e.to_string())?;
     let st = tauri::async_runtime::spawn_blocking(profiles::state).await.unwrap_or_default();
     sync_tray(&app, &st);
     let _ = app.emit("profiles", &st);
@@ -555,7 +610,15 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
     let open = MenuItem::with_id(app, "open", "Apri MonitoringCraftTool", true, None::<&str>)?;
     let gioco = MenuItem::with_id(app, "mode-gioco", "Modalità gioco", true, None::<&str>)?;
-    let ia = MenuItem::with_id(app, "mode-ia", "Modalità IA", true, None::<&str>)?;
+    let mcfg = profiles::modes();
+    let ia_label = if mcfg.ia_modello.is_empty() {
+        "Modalità IA (scegli il modello nella scheda Profili)".to_string()
+    } else if mcfg.ia_preset.is_empty() {
+        format!("Modalità IA ({})", mcfg.ia_name())
+    } else {
+        format!("Modalità IA ({})", mcfg.ia_preset)
+    };
+    let ia = MenuItem::with_id(app, "mode-ia", ia_label, true, None::<&str>)?;
     let gpu = CheckMenuItem::with_id(app, "gpu-fissa", "GPU a frequenze fisse", true, profiles::GPU_LOCKED.load(Ordering::Relaxed), None::<&str>)?;
     let gpu_auto = CheckMenuItem::with_id(app, "gpu-auto", "Frequenze fisse solo mentre l'LLM lavora", true, profiles::modes().gpu_auto, None::<&str>)?;
     let gcfg = gpuprof::load();
@@ -694,6 +757,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--autostart"])))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
             // Con l'avvio automatico attivo la X nasconde la finestra nella barra di sistema.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -921,7 +985,9 @@ fn main() {
             profiles_set_gpu,
             profiles_run,
             modes_get,
-            modes_set_scripts,
+            modes_set_ia,
+            modes_import,
+            modes_models,
             modes_set_gpu_auto,
             fans_get,
             fans_save,

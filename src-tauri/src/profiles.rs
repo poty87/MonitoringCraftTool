@@ -1,8 +1,8 @@
-//! Profili d'uso del PC: modalita' gioco e modalita' IA (script dell'utente) e GPU a frequenze fisse.
+//! Profili d'uso del PC: modalita' gioco e modalita' IA e GPU a frequenze fisse.
 //!
-//! Le modalita' avviano gli script PowerShell scelti dall'utente (per esempio quelli che scaricano
-//! o caricano il modello in Unsloth Studio) con i suoi permessi; la modalita' gioco, alla fine,
-//! riporta anche la GPU alle frequenze automatiche.
+//! Modalita' IA: accende Unsloth Studio (senza finestra) e Supermemory se sono spenti, poi carica
+//! il modello scelto. Modalita' gioco: lascia finire Supermemory, scarica il modello, chiude
+//! Supermemory e il server di Studio senza finestra e riporta la GPU in automatico.
 //!
 //! Le azioni che richiedono l'amministratore girano in attivita' pianificate registrate
 //! dall'installer (scripts/profili.ps1 -Action Install). L'app le avvia senza UAC e legge
@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+use mct_core::localai;
 
 const TASK_PREFIX: &str = "MonitoringCraftTool - ";
 
@@ -157,14 +159,44 @@ pub fn run(action: &str) -> Result<ProfileState, String> {
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct ModeConfig {
-    /// Script PowerShell della modalita' gioco (vuoto = solo GPU automatica).
-    pub gioco: String,
-    /// Script PowerShell della modalita' IA.
-    pub ia: String,
+    /// Modello di Unsloth Studio che la modalita' IA carica (percorso o id di Studio).
+    pub ia_modello: String,
+    /// Opzioni di caricamento in piu' rispetto a quelle salvate in Studio (chiavi di /v1/load).
+    pub ia_opzioni: serde_json::Map<String, serde_json::Value>,
+    /// Ultimo elenco dei modelli installati letto da Studio (per mostrarlo anche a Studio spento).
+    pub modelli: Vec<localai::StudioModel>,
+    /// Configurazione scelta per la modalita' IA (nome di un preset; vuoto = impostazioni di Studio).
+    pub ia_preset: String,
+    /// Configurazioni di caricamento con nome (importate da profiles.json di local_llm.py).
+    pub preset: Vec<IaPreset>,
     /// Ultima modalita' applicata con successo ("gioco" / "ia").
     pub attiva: String,
     /// Blocco automatico: frequenze fisse solo mentre un llama-server sta generando.
     pub gpu_auto: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct IaPreset {
+    pub nome: String,
+    /// Modello di Studio (repository, es. unsloth/Qwen4-35B-A3B-GGUF).
+    pub modello: String,
+    pub nota: String,
+    /// Opzioni di /v1/load (quantizzazione, contesto, cache KV, argomenti di llama.cpp...).
+    pub opzioni: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ModeConfig {
+    /// Nome da mostrare per il modello caricato dalla modalita' IA.
+    pub fn ia_label(&self, m: &localai::StudioModel) -> String {
+        if self.ia_preset.is_empty() { m.nome.clone() } else { format!("{} ({})", m.nome, self.ia_preset) }
+    }
+    pub fn ia_model(&self) -> Option<&localai::StudioModel> {
+        self.modelli.iter().find(|m| m.path == self.ia_modello).or_else(|| self.modelli.iter().find(|m| m.matches(&self.ia_modello)))
+    }
+    pub fn ia_name(&self) -> String {
+        self.ia_model().map(|m| m.nome.clone()).unwrap_or_else(|| self.ia_modello.clone())
+    }
 }
 
 fn config_file() -> PathBuf {
@@ -184,16 +216,74 @@ fn save_modes(c: &ModeConfig) -> Result<(), String> {
     std::fs::write(&f, serde_json::to_string_pretty(c).unwrap_or_default()).map_err(|e| e.to_string())
 }
 
-pub fn set_scripts(gioco: String, ia: String) -> Result<ModeConfig, String> {
-    let mut c = modes();
-    for p in [&gioco, &ia] {
-        let p = p.trim();
-        if !p.is_empty() && !std::path::Path::new(p).is_file() {
-            return Err(format!("Script non trovato: {p}"));
-        }
+/// Rilegge da Studio i modelli installati e li salva; ritorna anche quelli caricati ora.
+pub fn refresh_models() -> Result<(ModeConfig, Vec<String>), String> {
+    let studio = localai::Studio::new()?;
+    if !studio.reachable() {
+        return Err("Unsloth Studio non e' acceso: aprilo (o usa la modalita' IA) e riprova.".into());
     }
-    c.gioco = gioco.trim().to_string();
-    c.ia = ia.trim().to_string();
+    let list = studio.models().map_err(localai::clean_err)?;
+    let loaded = studio.loaded().unwrap_or_default();
+    let mut c = modes();
+    c.modelli = list;
+    save_modes(&c)?;
+    Ok((c, loaded))
+}
+
+/// Sceglie cosa carica la modalita' IA: un preset per nome, oppure un modello di Studio con le
+/// impostazioni salvate nel suo ingranaggio.
+pub fn set_ia_choice(preset: Option<String>, model: Option<String>) -> Result<ModeConfig, String> {
+    let mut c = modes();
+    if let Some(name) = preset.filter(|n| !n.is_empty()) {
+        let p = c.preset.iter().find(|p| p.nome == name).cloned().ok_or(format!("Configurazione non trovata: {name}"))?;
+        c.ia_preset = p.nome;
+        c.ia_modello = p.modello;
+        c.ia_opzioni = p.opzioni;
+    } else {
+        c.ia_preset.clear();
+        c.ia_modello = model.unwrap_or_default().trim().to_string();
+        c.ia_opzioni.clear();
+    }
+    save_modes(&c)?;
+    Ok(c)
+}
+
+/// Dove local_llm.py tiene le sue configurazioni.
+pub fn default_presets_file() -> PathBuf {
+    user_home().join(".claude").join("local-llm").join("profiles.json")
+}
+
+/// Importa (o aggiorna) le configurazioni da un profiles.json di local_llm.py.
+pub fn import_presets(path: Option<String>) -> Result<ModeConfig, String> {
+    let f = path.filter(|p| !p.trim().is_empty()).map(|p| PathBuf::from(p.trim())).unwrap_or_else(default_presets_file);
+    let txt = std::fs::read_to_string(&f).map_err(|e| format!("Impossibile leggere {}: {e}", f.display()))?;
+    let v: serde_json::Value = serde_json::from_str(txt.trim_start_matches('\u{feff}')).map_err(|e| format!("{} non e' un JSON valido: {e}", f.display()))?;
+    let obj = v.as_object().ok_or("Formato di profiles.json non riconosciuto.")?;
+    let mut c = modes();
+    let mut n = 0;
+    for (nome, p) in obj {
+        let Some(modello) = p.get("model").and_then(|m| m.as_str()) else { continue };
+        let preset = IaPreset {
+            nome: nome.clone(),
+            modello: modello.to_string(),
+            nota: p.get("note").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            opzioni: p.get("load").and_then(|l| l.as_object()).cloned().unwrap_or_default(),
+        };
+        if let Some(old) = c.preset.iter_mut().find(|x| x.nome == *nome) {
+            *old = preset;
+        } else {
+            c.preset.push(preset);
+        }
+        n += 1;
+    }
+    if n == 0 {
+        return Err("Nel file non ci sono configurazioni con un modello.".into());
+    }
+    // Se la scelta attuale e' un preset aggiornato, si prendono le opzioni nuove.
+    if let Some(p) = c.preset.iter().find(|p| p.nome == c.ia_preset).cloned() {
+        c.ia_modello = p.modello;
+        c.ia_opzioni = p.opzioni;
+    }
     save_modes(&c)?;
     Ok(c)
 }
@@ -281,63 +371,263 @@ impl AutoGpu {
     }
 }
 
-static RUNNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static RUNNING: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 
-pub fn running() -> Option<String> {
+/// Modalita' in corso e a che punto e' ("gioco"/"ia", fase).
+pub fn running() -> Option<(String, String)> {
     RUNNING.lock().ok().and_then(|g| g.clone())
 }
 
-/// Applica una modalita': esegue il suo script (le finestre di conferma dello script restano
-/// visibili) e aspetta che finisca. Ritorna un messaggio da mostrare all'utente.
-pub fn apply_mode(mode: &str) -> Result<String, String> {
-    if !cfg!(target_os = "windows") {
-        return Err("Disponibile solo su Windows".into());
+/// Come l'utente vede e risponde durante una modalita': domande si'/no e avanzamento.
+pub trait ModeUi {
+    fn ask(&self, title: &str, question: &str) -> bool;
+    fn progress(&self, text: &str);
+}
+
+fn set_phase(mode: &str, ui: &dyn ModeUi, text: &str) {
+    if let Ok(mut g) = RUNNING.lock() {
+        *g = Some((mode.to_string(), text.to_string()));
     }
-    let cfg = modes();
-    let script = match mode {
-        "gioco" => cfg.gioco.clone(),
-        "ia" => cfg.ia.clone(),
-        _ => return Err(format!("Modalita' sconosciuta: {mode}")),
-    };
-    if mode == "ia" && script.is_empty() {
-        return Err("Scegli prima lo script della modalita' IA nella scheda Profili.".into());
+    ui.progress(text);
+}
+
+/// Applica una modalita' e ritorna il messaggio finale da mostrare all'utente.
+pub fn apply_mode(mode: &str, ui: &dyn ModeUi) -> Result<String, String> {
+    if !["gioco", "ia"].contains(&mode) {
+        return Err(format!("Modalita' sconosciuta: {mode}"));
     }
     {
         let mut g = RUNNING.lock().map_err(|e| e.to_string())?;
-        if let Some(r) = g.as_ref() {
+        if let Some((r, _)) = g.as_ref() {
             return Err(format!("La modalita' {r} e' ancora in corso."));
         }
-        *g = Some(mode.to_string());
+        *g = Some((mode.to_string(), "Avvio...".into()));
     }
-    let res = (|| {
-        let mut msg = Vec::new();
-        if !script.is_empty() {
-            let status = hidden(
-                Command::new("powershell.exe").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script),
-            )
-            .status()
-            .map_err(|e| format!("Impossibile avviare lo script: {e}"))?;
-            if !status.success() {
-                return Err(format!("Lo script {script} e' terminato con errore ({status})."));
-            }
-            msg.push("script eseguito".to_string());
-        }
-        if mode == "gioco" && state().gpu_locked {
-            run("GpuAuto")?;
-            msg.push("GPU di nuovo automatica".into());
-        }
-        Ok(msg.join(", "))
-    })();
+    let res = if mode == "gioco" { mode_game(ui) } else { mode_ai(ui) };
     if let Ok(mut g) = RUNNING.lock() {
         *g = None;
     }
-    if res.is_ok() {
+    if res.as_ref().is_ok_and(|(_, done)| *done) {
         let mut c = modes();
         c.attiva = mode.to_string();
         let _ = save_modes(&c);
     }
-    res.map(|m| {
-        let name = if mode == "gioco" { "Modalita' gioco" } else { "Modalita' IA" };
-        if m.is_empty() { format!("{name} attiva.") } else { format!("{name} attiva: {m}.") }
-    })
+    res.map(|(m, _)| m)
+}
+
+const T_AI: &str = "Modalità IA";
+const T_GAME: &str = "Modalità gioco";
+
+/// Modalita' IA: Studio acceso e modello scelto caricato. Ritorna (messaggio, completata).
+fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
+    let p = |t: &str| set_phase("ia", ui, t);
+    let mut avvisi: Vec<String> = Vec::new();
+    let cfg = modes();
+    if cfg.ia_modello.is_empty() {
+        return Err("Scegli prima il modello della modalità IA nella scheda Profili.".into());
+    }
+    let studio = localai::Studio::new()?;
+    if !studio.reachable() {
+        p("Avvio Unsloth Studio...");
+        start_ai_servers(&p)?;
+    }
+    if !localai::port_open(localai::SUPERMEMORY_PORT) && localai::find_processes(Some("supermemory-server"), &[]).is_empty() {
+        p("Avvio Supermemory...");
+        if let Err(e) = start_supermemory() {
+            avvisi.push(e);
+        }
+    }
+    p("Leggo i modelli di Unsloth Studio...");
+    let models = studio.models().map_err(localai::clean_err)?;
+    let mut c = modes();
+    c.modelli = models.clone();
+    let _ = save_modes(&c);
+    let Some(model) = models.iter().find(|m| m.path == cfg.ia_modello || m.matches(&cfg.ia_modello)).cloned() else {
+        return Err(format!("Il modello {} non e' piu' installato in Unsloth Studio: scegline un altro nella scheda Profili.", cfg.ia_name()));
+    };
+    let loaded = studio.loaded().map_err(localai::clean_err)?;
+    if loaded.iter().any(|i| model.matches(i)) {
+        return Ok((with_notes(format!("{} è già caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true));
+    }
+    if !loaded.is_empty() {
+        let q = format!(
+            "In Unsloth Studio è caricato {}.\n\nSostituirlo con {}? (Se qualcuno lo sta usando, per esempio una traduzione in corso, il lavoro si interrompe.)",
+            loaded.join(", "),
+            model.nome
+        );
+        if !ui.ask(T_AI, &q) {
+            return Ok(("Modalità IA annullata: il modello caricato resta quello di prima.".into(), false));
+        }
+    }
+    studio.load(&model, &cfg.ia_opzioni, &p).map_err(localai::clean_err)?;
+    Ok((with_notes(format!("{} caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true))
+}
+
+fn with_notes(mut msg: String, notes: &[String]) -> String {
+    if !notes.is_empty() {
+        msg.push_str(&format!(" Attenzione: {}.", notes.join("; ")));
+    }
+    msg
+}
+
+/// Modalita' gioco: lascia finire Supermemory, scarica il modello, chiude Supermemory e il server
+/// di Studio senza finestra, GPU in automatico. Ritorna (messaggio, completata).
+fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
+    let p = |t: &str| set_phase("gioco", ui, t);
+    let mut fatto: Vec<String> = Vec::new();
+    let mut avvisi: Vec<String> = Vec::new();
+    let vram_before = localai::vram_used_mb();
+    let sm_running = || !localai::find_processes(Some("supermemory-server"), &[]).is_empty();
+
+    // 0) Supermemory finisce i salvataggi in corso con il modello ancora caricato.
+    if sm_running() {
+        if let Some(n) = localai::supermemory_busy().filter(|n| *n > 0) {
+            let t = Instant::now();
+            let mut n = n;
+            while n > 0 && t.elapsed() < Duration::from_secs(600) {
+                p(&format!("Supermemory sta salvando {n} documenti: aspetto che finisca (al massimo 10 minuti)..."));
+                std::thread::sleep(Duration::from_secs(10));
+                n = localai::supermemory_busy().unwrap_or(0);
+            }
+            if n > 0 {
+                let q = format!(
+                    "Dopo 10 minuti Supermemory sta ancora salvando {n} documenti.\n\nSì = spegni comunque (i salvataggi a metà vengono rifatti alla prossima modalità IA).\nNo = lascia tutto acceso."
+                );
+                if !ui.ask(T_GAME, &q) {
+                    return Ok(("Modalità gioco annullata: l'IA locale resta accesa.".into(), false));
+                }
+            }
+        }
+    }
+
+    // 1) modello caricato in Studio
+    if let Ok(studio) = localai::Studio::new() {
+        if studio.reachable() {
+            p("Scarico il modello da Unsloth Studio...");
+            let loaded = studio.loaded().unwrap_or_default();
+            if !loaded.is_empty() {
+                let cfg = modes();
+                let is_ai = |id: &String| cfg.ia_model().is_some_and(|m| m.matches(id)) || (!cfg.ia_modello.is_empty() && id == &cfg.ia_modello);
+                if !loaded.iter().all(is_ai) {
+                    let q = format!(
+                        "In Unsloth Studio è caricato {}.\n\nScaricarlo? (Se qualcuno lo sta usando, per esempio una traduzione in corso, il lavoro si interrompe.)",
+                        loaded.join(", ")
+                    );
+                    if !ui.ask(T_GAME, &q) {
+                        return Ok(("Modalità gioco annullata: il modello resta caricato.".into(), false));
+                    }
+                }
+                studio.unload_all().map_err(localai::clean_err)?;
+                std::thread::sleep(Duration::from_secs(2));
+                fatto.push("modello scaricato".into());
+            }
+        }
+    }
+
+    // 2) Supermemory: si chiude solo quando nessun documento e' a meta' (resterebbe bloccato).
+    if sm_running() {
+        let t = Instant::now();
+        let mut n = localai::supermemory_busy().unwrap_or(0);
+        while n > 0 && t.elapsed() < Duration::from_secs(300) {
+            p(&format!("Aspetto che Supermemory finisca {n} documenti prima di chiuderlo..."));
+            std::thread::sleep(Duration::from_secs(10));
+            n = localai::supermemory_busy().unwrap_or(0);
+        }
+        if n > 0 {
+            avvisi.push(format!("Supermemory sta ancora elaborando {n} documenti: lo lascio acceso per non rovinarli, riprova più tardi"));
+        } else {
+            p("Chiudo Supermemory...");
+            for (pid, _) in localai::find_processes(Some("supermemory-server"), &[]) {
+                localai::kill_tree(pid);
+            }
+            fatto.push("Supermemory chiuso".into());
+        }
+    }
+
+    // 3) server di Studio senza finestra (non l'app desktop di Studio).
+    let headless = localai::find_processes(None, &["studio", "--api-only"]);
+    if !headless.is_empty() {
+        p("Chiudo il server di Unsloth Studio...");
+        for (pid, _) in &headless {
+            localai::kill_tree(*pid);
+        }
+        fatto.push("server di Studio chiuso".into());
+    }
+
+    // 4) GPU di nuovo automatica.
+    if state().gpu_locked {
+        p("Riporto la GPU alle frequenze automatiche...");
+        run("GpuAuto")?;
+        fatto.push("GPU di nuovo automatica".into());
+    }
+
+    std::thread::sleep(Duration::from_secs(2));
+    let msg = if fatto.is_empty() {
+        "L'IA locale era già spenta: niente da fare.".to_string()
+    } else {
+        let mut m = format!("Modalità gioco attiva: {}.", fatto.join(", "));
+        if let (Some(a), Some(b)) = (vram_before, localai::vram_used_mb()) {
+            m.push_str(&format!(" VRAM liberata {:.1} GB (ora in uso {:.1} GB).", (a - b).max(0.0) / 1024.0, b / 1024.0));
+        }
+        m
+    };
+    Ok((with_notes(msg, &avvisi), true))
+}
+
+fn user_home() -> PathBuf {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default()
+}
+
+fn app_dir() -> PathBuf {
+    config_file().parent().map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+}
+
+fn wait_port(port: u16, secs: u64) -> bool {
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(secs) {
+        if localai::port_open(port) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    localai::port_open(port)
+}
+
+/// Avvia il server di Unsloth Studio senza finestra e senza modello (come avvio-locale.ps1) e
+/// aspetta che risponda. Se l'app desktop di Studio e' aperta usa gia' la porta e non serve.
+fn start_ai_servers(p: &dyn Fn(&str)) -> Result<(), String> {
+    let exe = user_home().join(r".unsloth\studio\unsloth_studio\Scripts\unsloth.exe");
+    if !exe.is_file() {
+        return Err(format!("Unsloth Studio non e' acceso e non trovo il suo programma ({}). Aprilo a mano e riprova.", exe.display()));
+    }
+    let dir = app_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let out = std::fs::File::create(dir.join("studio-headless.log")).map_err(|e| e.to_string())?;
+    let err = std::fs::File::create(dir.join("studio-headless.err.log")).map_err(|e| e.to_string())?;
+    let port = localai::STUDIO_PORT.to_string();
+    hidden(Command::new(&exe).args(["studio", "--api-only", "-H", "127.0.0.1", "-p", &port]))
+        .stdout(out)
+        .stderr(err)
+        .spawn()
+        .map_err(|e| format!("Impossibile avviare Unsloth Studio: {e}"))?;
+    p("Aspetto che Unsloth Studio sia pronto...");
+    if !wait_port(localai::STUDIO_PORT, 180) {
+        return Err(format!("Unsloth Studio non e' partito entro 3 minuti. Registro: {}", dir.join("studio-headless.err.log").display()));
+    }
+    Ok(())
+}
+
+/// Avvia Supermemory con il suo script di avvio (%USERPROFILE%\.supermemory\avvia.ps1), se c'e'.
+fn start_supermemory() -> Result<(), String> {
+    let script = user_home().join(".supermemory").join("avvia.ps1");
+    if !script.is_file() {
+        return Ok(());
+    }
+    hidden(Command::new("powershell.exe").args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script))
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !wait_port(localai::SUPERMEMORY_PORT, 60) {
+        return Err("Supermemory non e' partito entro 1 minuto.".into());
+    }
+    Ok(())
 }

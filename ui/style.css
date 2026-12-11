@@ -289,3 +289,8 @@ details.others[open] > summary { margin-bottom: 10px; }
 .vf-chart { width: 100%; height: auto; margin: 10px 0; background: var(--surface-2); border-radius: 8px; }
 .row-btns label { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; }
 .fan-btns.deleting .mode-btn[data-gp]:not([data-gp=""]) { border-color: var(--critical); }
+.ia-pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 14px 0 8px; font-size: 13px; }
+.ia-pick select { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; color: var(--text-primary); margin-left: 6px; max-width: 420px; }
+#ia-info details { margin-top: 4px; }
+#ia-info summary { cursor: pointer; }
+.prof-msg:empty { display: none; }

@@ -163,7 +163,17 @@
     };
   };
   const demoProfile = { supported: true, gpu_locked: false, gpu_mhz: 0, mem_mhz: 0, gpu_target: ",9751", follows_curve: false, last_action: "", last_result: "", last_ok: true, last_when: "" };
-  const demoModes = { gioco: "C:\\Users\\poty\\local-llm\\modalita-gioco.ps1", ia: "C:\\Users\\poty\\local-llm\\modalita-ai.ps1", attiva: "ia", gpu_auto: true };
+  const demoModes = { ia_modello: "unsloth/Qwen4-35B-A3B-GGUF", ia_preset: "qwen4-studio", attiva: "ia", gpu_auto: true,
+    ia_opzioni: { gguf_variant: "UD-IQ4_XS", max_seq_length: 131072, cache_type_kv: "q8_0", n_parallel: 2, llama_extra_args: ["--fit-target", "768", "--temp", "0.6"] },
+    preset_file: "C:\\Users\\poty\\.claude\\local-llm\\profiles.json",
+    modelli: [
+      { path: "unsloth/Qwen4-35B-A3B-GGUF", nome: "Qwen4-35B-A3B-GGUF", model_id: "unsloth/Qwen4-35B-A3B-GGUF", formato: "gguf" },
+      { path: "unsloth/gemma-4-31B-it-GGUF", nome: "gemma-4-31B-it-GGUF", model_id: "unsloth/gemma-4-31B-it-GGUF", formato: "gguf" },
+      { path: "unsloth/medgemma-2-26B-A4B-it-GGUF", nome: "medgemma-2-26B-A4B-it-GGUF", model_id: "unsloth/medgemma-2-26B-A4B-it-GGUF", formato: "gguf" },
+      { path: "unsloth/Inkling-2-Mini-GGUF", nome: "Inkling-2-Mini-GGUF", model_id: "unsloth/Inkling-2-Mini-GGUF", formato: "gguf" }],
+    preset: [
+      { nome: "qwen4-studio", modello: "unsloth/Qwen4-35B-A3B-GGUF", nota: "Predefinito: Hermes, Supermemory, uso diretto.", opzioni: { gguf_variant: "UD-IQ4_XS", max_seq_length: 131072, cache_type_kv: "q8_0", n_parallel: 2, llama_extra_args: ["--fit-target", "768", "--temp", "0.6"] } },
+      { nome: "gemma31-traduzioni", modello: "unsloth/gemma-4-31B-it-GGUF", nota: "Traduzioni.", opzioni: { gguf_variant: "IQ4_XS", max_seq_length: 16384, cache_type_kv: "f16", n_parallel: 1, llama_extra_args: ["--spec-draft-n-max", "8"] } }] };
   const demoGpu = { attivo: "Profilo 2", profili: [
     { nome: "Profilo 1", max_mhz: 1980, max_mv: 925, power_limit: 100, mem_offset: 600, punti: [] },
     { nome: "Profilo 2", max_mhz: 1845, max_mv: 850, power_limit: 100, mem_offset: 600, punti: [] },
@@ -217,7 +227,14 @@
           demoProfile.last_result = demoProfile.gpu_locked ? "GPU bloccata: core 1965 MHz, memorie 9751 MHz" : "GPU di nuovo automatica";
           return { ...demoProfile };
         case "modes_get": return { ...demoModes, running: null };
-        case "modes_set_scripts": demoModes.gioco = a.gioco; demoModes.ia = a.ia; return { ...demoModes };
+        case "modes_models": return { ...demoModes, running: null, loaded: demoModes.attiva === "ia" ? [demoModes.ia_modello] : [] };
+        case "modes_import": return { ...demoModes, running: null };
+        case "modes_set_ia": {
+          const p = demoModes.preset.find((x) => x.nome === a.preset);
+          if (p) { demoModes.ia_preset = p.nome; demoModes.ia_modello = p.modello; demoModes.ia_opzioni = { ...p.opzioni }; }
+          else { demoModes.ia_preset = ""; demoModes.ia_modello = a.model ?? ""; demoModes.ia_opzioni = {}; }
+          return { ...demoModes, running: null };
+        }
         case "modes_set_gpu_auto": demoModes.gpu_auto = a.enabled; return { ...demoModes, running: null };
         case "fans_get": return JSON.parse(JSON.stringify(demoFans));
         case "fans_save": Object.assign(demoFans, JSON.parse(JSON.stringify(a.config))); return JSON.parse(JSON.stringify(demoFans));
@@ -237,7 +254,8 @@
         case "mode_apply":
           demoModes.attiva = a.mode;
           if (a.mode === "gioco") { demoProfile.gpu_locked = false; demoProfile.gpu_mhz = 0; }
-          return a.mode === "gioco" ? "Modalità gioco attiva: script eseguito, GPU di nuovo automatica." : "Modalità IA attiva: script eseguito.";
+          return a.mode === "gioco" ? "Modalità gioco attiva: modello scaricato, Supermemory chiuso, server di Studio chiuso, GPU di nuovo automatica. VRAM liberata 21.4 GB (ora in uso 0.9 GB)."
+            : `${demoModes.ia_modello.split("/").pop()} (${demoModes.ia_preset || "impostazioni di Studio"}) caricato: i modelli locali sono pronti.`;
       }
     },
     async listen(ev, fn) {
