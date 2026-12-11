@@ -83,8 +83,15 @@ Requisiti: [Rust](https://rustup.rs), Microsoft C++ Build Tools ("Sviluppo di ap
 
 La scheda **Profili** (e il menu dell'icona nella barra di sistema) ha tre bottoni:
 
-- **Modalità gioco** e **Modalità IA** avviano gli script PowerShell scelti nella stessa scheda (per esempio
-  quelli che scaricano o caricano il modello LLM). La modalità gioco riporta anche la GPU alle frequenze automatiche.
+- **Modalità IA**: accende, se sono spenti, il server di Unsloth Studio senza finestra
+  (`%USERPROFILE%\.unsloth\studio\...\unsloth.exe studio --api-only`) e Supermemory, poi carica il modello scelto
+  nella scheda. L'elenco dei modelli installati arriva da Studio; si può scegliere un modello (con le impostazioni
+  salvate nel suo ingranaggio) oppure una configurazione importata da `profiles.json` di local-llm (quantizzazione,
+  contesto, cache KV, argomenti di llama.cpp). Se è caricato un altro modello chiede prima di sostituirlo.
+  Serve la chiave API di Studio nella variabile utente `UNSLOTH_API_KEY`.
+- **Modalità gioco**: aspetta che Supermemory finisca di salvare (massimo 10 minuti, poi chiede), scarica il modello
+  (chiede se non è quello della modalità IA), chiude Supermemory e il server di Studio senza finestra (non l'app
+  desktop di Studio) e riporta la GPU alle frequenze automatiche; alla fine dice quanta VRAM ha liberato.
 - **GPU a frequenze fisse** blocca core e memorie della GPU NVIDIA con `nvidia-smi` (valori impostabili, ad
   esempio 1965 / 9751 MHz): con llama.cpp la scrittura dei token è circa il 30% più veloce. Il blocco viene tolto
   da solo se l'app si chiude o va in crash, e sparisce al riavvio di Windows.
