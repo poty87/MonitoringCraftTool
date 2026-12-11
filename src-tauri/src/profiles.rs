@@ -306,7 +306,7 @@ fn unload_engine(engine: &str) -> Result<Vec<String>, String> {
     }
 }
 
-/// Programmi e componenti presenti su questo PC: decidono cosa mostrare nella scheda Profili.
+/// Programmi e componenti presenti su questo PC: decidono cosa mostrare nella pagina Regolazioni.
 #[derive(Serialize, Clone, Default)]
 pub struct Caps {
     pub windows: bool,
@@ -533,7 +533,7 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
     let mut avvisi: Vec<String> = Vec::new();
     let cfg = modes();
     if cfg.ia_modello.is_empty() {
-        return Err("Scegli prima il modello della modalità IA nella scheda Profili.".into());
+        return Err("Scegli prima il modello della modalità IA in Regolazioni > IA locale.".into());
     }
     let engine = motore(&cfg.ia_motore).to_string();
     let label = motore_label(&engine);
@@ -583,7 +583,7 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
         let _ = save_modes(&c);
     }
     let Some(model) = models.iter().find(|m| m.path == cfg.ia_modello || m.matches(&cfg.ia_modello)).cloned() else {
-        return Err(format!("Il modello {} non e' piu' installato in {label}: scegline un altro nella scheda Profili.", cfg.ia_name()));
+        return Err(format!("Il modello {} non e' piu' installato in {label}: scegline un altro in Regolazioni > IA locale.", cfg.ia_name()));
     };
     // 3) gia' caricato, oppure altri modelli da togliere prima
     let loaded = all_loaded();

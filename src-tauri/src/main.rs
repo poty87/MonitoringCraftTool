@@ -637,7 +637,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     let gioco = MenuItem::with_id(app, "mode-gioco", "Modalità gioco", true, None::<&str>)?;
     let mcfg = profiles::modes();
     let ia_label = if mcfg.ia_modello.is_empty() {
-        "Modalità IA (scegli il modello nella scheda Profili)".to_string()
+        "Modalità IA (scegli il modello in Regolazioni > IA locale)".to_string()
     } else if mcfg.ia_preset.is_empty() {
         format!("Modalità IA ({})", mcfg.ia_name())
     } else {

@@ -303,3 +303,7 @@ details.others[open] > summary { margin-bottom: 10px; }
 .fan-btns.editing .mode-btn { outline: 1px dashed var(--accent); }
 .card.unavailable > :not(.card-head):not(.unavail-note) { opacity: .45; pointer-events: none; }
 .unavail-note { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 4px 0 12px; font-size: 13px; }
+.reg-tabs { display: flex; gap: 4px; margin: 0 0 14px; border-bottom: 1px solid var(--border); }
+.reg-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 14px; color: var(--text-secondary); font-size: 14px; }
+.reg-tabs button.on { color: var(--text-primary); border-bottom-color: var(--accent); font-weight: 600; }
+.reg-off { display: none !important; }

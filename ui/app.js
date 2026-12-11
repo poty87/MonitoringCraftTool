@@ -93,7 +93,7 @@ const TABS = [
   { id: "llm", label: "LLM", kind: "llm" },
   { id: "other", label: "Altro", kind: "other", hideEmpty: true },
   { sep: true },
-  { id: "profiles", label: "Profili" },
+  { id: "profiles", label: "Regolazioni" },
   { id: "log", label: "Registrazione" },
   { id: "settings", label: "Impostazioni" },
 ];
@@ -945,6 +945,30 @@ function renderSettings() {
   });
 }
 
+// ------------------------------------------------------------------ regolazioni (overclock, raffreddamento, IA locale)
+const REG_TABS = [
+  { id: "oc", label: "Overclock GPU", sections: ["sec-gp", "sec-vf", "sec-gpu"] },
+  { id: "cool", label: "Raffreddamento", sections: ["sec-fans"] },
+  { id: "ia", label: "IA locale", sections: ["sec-modes"] },
+];
+let regTab = localStorage.getItem("mct-reg-tab") || "oc";
+// Divide la pagina in schede: ogni scheda mostra solo le sue sezioni, nell'ordine indicato.
+function buildRegTabs() {
+  const bar = document.createElement("div");
+  bar.className = "reg-tabs";
+  bar.innerHTML = REG_TABS.map((t) => `<button data-reg="${t.id}">${t.label}</button>`).join("");
+  view.prepend(bar);
+  for (const t of REG_TABS) for (const id of t.sections) { const el = $(id); if (el) { el.dataset.regGroup = t.id; view.appendChild(el); } }
+  bar.querySelectorAll("[data-reg]").forEach((b) => b.addEventListener("click", () => { regTab = b.dataset.reg; localStorage.setItem("mct-reg-tab", regTab); showRegTab(); }));
+  if (!REG_TABS.some((t) => t.id === regTab)) regTab = "oc";
+  showRegTab();
+}
+function showRegTab() {
+  view.querySelectorAll(".reg-tabs [data-reg]").forEach((b) => b.classList.toggle("on", b.dataset.reg === regTab));
+  view.querySelectorAll("[data-reg-group]").forEach((el) => el.classList.toggle("reg-off", el.dataset.regGroup !== regTab));
+  if (regTab === "oc") drawVf();
+}
+
 // ------------------------------------------------------------------ profili d'uso
 let profState = null, modeState = null, modeBusy = null, profMsg = null;
 async function loadProfiles() {
@@ -994,7 +1018,7 @@ function renderProfiles() {
         Scrivi un valore solo se vuoi una frequenza più bassa di quella del profilo.</p>
       <div class="prof-msg" id="gpu-msg"></div>
     </section>
-    <section class="card"><div class="card-head"><h2>Ventole</h2></div>
+    <section class="card" id="sec-fans"><div class="card-head"><h2>Ventole</h2></div>
       <div class="fan-btns" id="fan-btns"></div>
       <div class="prof-msg bad" id="fan-err"></div>
       <div class="fan-edit-head">
@@ -1045,6 +1069,7 @@ function renderProfiles() {
       <div class="help" id="vf-info"></div>
       <p class="help">Il grafico confronta la curva attiva nel driver con quella di un profilo di Afterburner.</p>
     </section>`;
+  buildRegTabs();
   const say = (id, t, ok) => { const m = $(id); m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; };
   view.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", async () => {
     if (modeBusy) return;
