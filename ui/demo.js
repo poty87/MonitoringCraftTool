@@ -162,6 +162,8 @@
       }),
     };
   };
+  const demoProfile = { supported: true, gpu_locked: false, gpu_mhz: 0, mem_mhz: 0, gpu_target: "1965,9751", last_action: "", last_result: "", last_ok: true, last_when: "" };
+  const demoModes = { gioco: "C:\\Users\\poty\\local-llm\\modalita-gioco.ps1", ia: "C:\\Users\\poty\\local-llm\\modalita-ai.ps1", attiva: "ia" };
   let alarmRules = [];
   const alarmState = new Map();
 
@@ -199,9 +201,24 @@
         case "autostart_set": autostart = a.enabled; return autostart;
         case "check_update": return { current: "0.5.0", available: true, version: "0.5.1", notes: "Esempio di note di rilascio.", date: null };
         case "install_update": throw "Non disponibile nella modalità dimostrativa";
+        case "profiles_state": return { ...demoProfile };
+        case "profiles_set_gpu": demoProfile.gpu_target = a.core || a.mem ? `${a.core ?? 0},${a.mem ?? 0}` : ""; return;
+        case "profiles_run":
+          demoProfile.gpu_locked = a.action === "GpuFissa";
+          demoProfile.gpu_mhz = demoProfile.gpu_locked ? 1965 : 0;
+          demoProfile.mem_mhz = demoProfile.gpu_locked ? 9751 : 0;
+          demoProfile.last_result = demoProfile.gpu_locked ? "GPU bloccata: core 1965 MHz, memorie 9751 MHz" : "GPU di nuovo automatica";
+          return { ...demoProfile };
+        case "modes_get": return { ...demoModes, running: null };
+        case "modes_set_scripts": demoModes.gioco = a.gioco; demoModes.ia = a.ia; return { ...demoModes };
+        case "mode_apply":
+          demoModes.attiva = a.mode;
+          if (a.mode === "gioco") { demoProfile.gpu_locked = false; demoProfile.gpu_mhz = 0; }
+          return a.mode === "gioco" ? "Modalità gioco attiva: script eseguito, GPU di nuovo automatica." : "Modalità IA attiva: script eseguito.";
       }
     },
     async listen(ev, fn) {
+      if (ev !== "sample") return;
       tickFn = () => fn({ payload: sample() });
       timer = setInterval(tickFn, interval);
       tickFn();

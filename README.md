@@ -79,6 +79,19 @@ Requisiti: [Rust](https://rustup.rs), Microsoft C++ Build Tools ("Sviluppo di ap
 - Accanto al CSV c'è `MCT_data_ora_info.txt`: PC, hardware rilevato e descrizione di ogni colonna.
   Per far analizzare un problema a Claude basta allegare i due file.
 
+## Profili d'uso
+
+La scheda **Profili** (e il menu dell'icona nella barra di sistema) ha tre bottoni:
+
+- **Modalità gioco** e **Modalità IA** avviano gli script PowerShell scelti nella stessa scheda (per esempio
+  quelli che scaricano o caricano il modello LLM). La modalità gioco riporta anche la GPU alle frequenze automatiche.
+- **GPU a frequenze fisse** blocca core e memorie della GPU NVIDIA con `nvidia-smi` (valori impostabili, ad
+  esempio 1965 / 9751 MHz): con llama.cpp la scrittura dei token è circa il 30% più veloce. Il blocco viene tolto
+  da solo se l'app si chiude o va in crash, e sparisce al riavvio di Windows.
+
+Il blocco richiede l'amministratore: l'installer registra delle attività pianificate (`MonitoringCraftTool - GpuFissa`,
+`- GpuAuto`) che l'app avvia senza la richiesta UAC. Esito e registro in `%ProgramData%\MonitoringCraftTool\profili`.
+
 ## Impatto sulle prestazioni
 
 - Backend in Rust, un solo thread di campionamento (1 campione al secondo, modificabile).

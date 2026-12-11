@@ -79,6 +79,7 @@ const ICONS = {
   llm: '<path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5z"/>',
   other: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
   log: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/>',
+  profiles: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
 };
 const TABS = [
@@ -92,6 +93,7 @@ const TABS = [
   { id: "llm", label: "LLM", kind: "llm" },
   { id: "other", label: "Altro", kind: "other", hideEmpty: true },
   { sep: true },
+  { id: "profiles", label: "Profili" },
   { id: "log", label: "Registrazione" },
   { id: "settings", label: "Impostazioni" },
 ];
@@ -245,6 +247,7 @@ function renderView() {
   if (tab.id === "dashboard") renderDashboard();
   else if (tab.id === "log") renderLog();
   else if (tab.id === "settings") renderSettings();
+  else if (tab.id === "profiles") renderProfiles();
   else renderKind(tab.kind);
   ensureSeries([...watchedIds()]).then(updateView);
   updateView();
@@ -941,6 +944,98 @@ function renderSettings() {
   });
 }
 
+// ------------------------------------------------------------------ profili d'uso
+let profState = null, modeState = null, modeBusy = null, profMsg = null;
+async function loadProfiles() {
+  [profState, modeState] = await Promise.all([api.invoke("profiles_state").catch(() => null), api.invoke("modes_get").catch(() => null)]);
+  if (activeTab === "profiles") updateProfiles();
+}
+function renderProfiles() {
+  view.innerHTML = `<section class="card"><div class="card-head"><h2>Modalità d'uso</h2></div>
+      <div class="modes">
+        <button class="mode-btn" data-mode="gioco"><b>Modalità gioco</b><span>Scarica il modello LLM e libera la VRAM; la GPU torna alle frequenze automatiche.</span></button>
+        <button class="mode-btn" data-mode="ia"><b>Modalità IA</b><span>Avvia il server dei modelli e carica l'LLM per lavorare con i modelli locali.</span></button>
+      </div>
+      <div class="prof-msg" id="mode-msg"></div>
+    </section>
+    <section class="card"><div class="card-head"><h2>GPU a frequenze fisse</h2></div>
+      <div class="gpu-lock">
+        <button class="mode-btn" id="gpu-btn"><b>GPU a frequenze fisse</b><span id="gpu-sub"></span></button>
+        <div class="gpu-fields">
+          <label>Core <input type="number" id="gpu-core" min="300" max="4000" step="15" placeholder="massimo"> MHz</label>
+          <label>Memorie <input type="number" id="gpu-mem" min="300" max="15000" step="1" placeholder="massimo"> MHz</label>
+          <button id="gpu-save">Salva valori</button>
+        </div>
+      </div>
+      <p class="help">Durante la generazione dei token il driver NVIDIA tiene la GPU in risparmio energetico (core e memorie bassi):
+        bloccando le frequenze la scrittura con llama.cpp è circa il 30% più veloce. A vuoto però la scheda consuma molto di più,
+        quindi va sbloccata quando l'LLM non lavora. Il blocco non supera la curva di Afterburner (con il Profilo 1 circa 1965 MHz),
+        sparisce al riavvio di Windows e viene tolto da solo se MonitoringCraftTool si chiude o va in crash.
+        Lasciando vuoti i campi si usano le frequenze massime della scheda.</p>
+      <div class="prof-msg" id="gpu-msg"></div>
+    </section>
+    <section class="card"><div class="card-head"><h2>Script delle modalità</h2></div>
+      <p class="help">Ogni modalità esegue uno script PowerShell con i tuoi permessi, compresi i messaggi di conferma che mostra.
+        Gli script restano dove sono: qui scegli solo quale avviare. La modalità gioco, alla fine, riporta comunque la GPU in automatico.</p>
+      <label class="path-row">Modalità gioco <input type="text" id="sc-gioco" placeholder="C:\\...\\modalita-gioco.ps1"></label>
+      <label class="path-row">Modalità IA <input type="text" id="sc-ia" placeholder="C:\\...\\modalita-ai.ps1"></label>
+      <div class="row-btns"><button id="sc-save">Salva percorsi</button></div>
+      <div class="prof-msg" id="sc-msg"></div>
+    </section>`;
+  const say = (id, t, ok) => { const m = $(id); m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; };
+  view.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", async () => {
+    if (modeBusy) return;
+    modeBusy = b.dataset.mode; profMsg = null; updateProfiles();
+    try { say("mode-msg", await api.invoke("mode_apply", { mode: modeBusy }), true); }
+    catch (e) { say("mode-msg", String(e), false); }
+    modeBusy = null;
+    await loadProfiles();
+  }));
+  $("gpu-btn").addEventListener("click", async () => {
+    if (modeBusy) return;
+    modeBusy = "gpu"; updateProfiles();
+    try { profState = await api.invoke("profiles_run", { action: profState?.gpu_locked ? "GpuAuto" : "GpuFissa" }); say("gpu-msg", profState.last_result, true); }
+    catch (e) { say("gpu-msg", String(e), false); }
+    modeBusy = null;
+    await loadProfiles();
+  });
+  $("gpu-save").addEventListener("click", async () => {
+    const n = (id) => { const v = parseInt($(id).value, 10); return Number.isFinite(v) && v > 0 ? v : null; };
+    try { await api.invoke("profiles_set_gpu", { core: n("gpu-core"), mem: n("gpu-mem") }); say("gpu-msg", "Valori salvati: valgono dal prossimo blocco.", true); }
+    catch (e) { say("gpu-msg", String(e), false); }
+  });
+  $("sc-save").addEventListener("click", async () => {
+    try { modeState = { ...modeState, ...(await api.invoke("modes_set_scripts", { gioco: $("sc-gioco").value, ia: $("sc-ia").value })) }; say("sc-msg", "Percorsi salvati.", true); updateProfiles(); }
+    catch (e) { say("sc-msg", String(e), false); }
+  });
+  updateProfiles(true);
+  loadProfiles().then(() => updateProfiles(true));
+}
+function updateProfiles(fillInputs) {
+  if (activeTab !== "profiles" || !$("gpu-btn")) return;
+  const busy = modeBusy ?? modeState?.running;
+  view.querySelectorAll("[data-mode]").forEach((b) => {
+    const m = b.dataset.mode;
+    b.classList.toggle("on", modeState?.attiva === m);
+    b.classList.toggle("busy", busy === m);
+    b.disabled = !!busy;
+  });
+  const g = $("gpu-btn");
+  g.classList.toggle("on", !!profState?.gpu_locked);
+  g.classList.toggle("busy", busy === "gpu");
+  g.disabled = !!busy;
+  $("gpu-sub").textContent = profState?.gpu_locked
+    ? `Attiva: core ${profState.gpu_mhz} MHz, memorie ${profState.mem_mhz} MHz. Clic per tornare in automatico.`
+    : "Spenta: la GPU regola da sola le frequenze. Clic per bloccarle.";
+  if (fillInputs) {
+    const [c, m] = (profState?.gpu_target ?? "").split(",");
+    $("gpu-core").value = +c > 0 ? c : "";
+    $("gpu-mem").value = +m > 0 ? m : "";
+    $("sc-gioco").value = modeState?.gioco ?? "";
+    $("sc-ia").value = modeState?.ia ?? "";
+  }
+}
+
 async function loadBackups() {
   const t = $("bk-list");
   if (!t) return;
@@ -1099,4 +1194,6 @@ $("upd-badge").addEventListener("click", () => setTab("settings"));
   buildNav();
   renderView();
   api.listen("sample", (ev) => onSample(ev.payload));
+  api.listen("profiles", (ev) => { profState = ev.payload; updateProfiles(); });
+  api.listen("modes", (ev) => { modeState = ev.payload; updateProfiles(); });
 })();

@@ -3,6 +3,7 @@
 
 mod alarms;
 mod lhm;
+mod profiles;
 mod settings;
 mod update;
 
@@ -287,6 +288,89 @@ async fn net_adapters() -> Result<Vec<NetAdapter>, String> {
     .map_err(|e| e.to_string())?
 }
 
+// ----- profili d'uso (GPU a frequenze fisse, modalita' gioco e IA)
+
+#[tauri::command]
+async fn profiles_state() -> profiles::ProfileState {
+    tauri::async_runtime::spawn_blocking(profiles::state).await.unwrap_or_default()
+}
+
+#[tauri::command]
+fn profiles_set_gpu(core: Option<u32>, mem: Option<u32>) -> Result<(), String> {
+    profiles::set_gpu_target(core, mem)
+}
+
+#[tauri::command]
+async fn profiles_run(action: String, app: tauri::AppHandle) -> Result<profiles::ProfileState, String> {
+    run_profile(app, action).await
+}
+
+#[derive(Serialize, Clone)]
+struct ModesOut {
+    #[serde(flatten)]
+    cfg: profiles::ModeConfig,
+    running: Option<String>,
+}
+
+#[tauri::command]
+fn modes_get() -> ModesOut {
+    ModesOut { cfg: profiles::modes(), running: profiles::running() }
+}
+
+#[tauri::command]
+fn modes_set_scripts(gioco: String, ia: String) -> Result<profiles::ModeConfig, String> {
+    profiles::set_scripts(gioco, ia)
+}
+
+#[tauri::command]
+async fn mode_apply(mode: String, app: tauri::AppHandle) -> Result<String, String> {
+    apply_mode(app, mode).await
+}
+
+/// Applica la modalita' gioco o IA e avvisa interfaccia e tray.
+async fn apply_mode(app: tauri::AppHandle, mode: String) -> Result<String, String> {
+    let res = tauri::async_runtime::spawn_blocking(move || profiles::apply_mode(&mode)).await.map_err(|e| e.to_string())?;
+    let st = tauri::async_runtime::spawn_blocking(profiles::state).await.unwrap_or_default();
+    sync_tray(&app, &st);
+    let _ = app.emit("profiles", &st);
+    let _ = app.emit("modes", modes_get());
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let body = match &res { Ok(m) => m.clone(), Err(e) => e.clone() };
+        let _ = app.notification().builder().title("MonitoringCraftTool").body(body).show();
+    }
+    res
+}
+
+/// Esegue un'azione dei profili e avvisa interfaccia e menu della tray del nuovo stato.
+async fn run_profile(app: tauri::AppHandle, action: String) -> Result<profiles::ProfileState, String> {
+    let res = tauri::async_runtime::spawn_blocking(move || profiles::run(&action)).await.map_err(|e| e.to_string())?;
+    let st = match &res {
+        Ok(s) => s.clone(),
+        Err(_) => tauri::async_runtime::spawn_blocking(profiles::state).await.unwrap_or_default(),
+    };
+    sync_tray(&app, &st);
+    let _ = app.emit("profiles", &st);
+    if let Err(e) = &res {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app.notification().builder().title("MonitoringCraftTool").body(e.clone()).show();
+    }
+    res
+}
+
+/// Aggiorna la spunta "GPU a frequenze fisse" nel menu della tray.
+fn sync_tray(app: &tauri::AppHandle, st: &profiles::ProfileState) {
+    if let Some(item) = app.try_state::<TrayItems>() {
+        let _ = item.gpu.set_checked(st.gpu_locked);
+        let label = if st.gpu_locked {
+            format!("GPU a frequenze fisse ({} MHz)", st.gpu_mhz)
+        } else {
+            "GPU a frequenze fisse".to_string()
+        };
+        let _ = item.gpu.set_text(label);
+    }
+}
+
 // ----- avvio con il computer e icona nella barra di sistema
 
 const TRAY_ID: &str = "mct-tray";
@@ -299,16 +383,34 @@ fn show_main(app: &tauri::AppHandle) {
     }
 }
 
-/// Icona nella barra di sistema: clic per aprire, menu con Apri ed Esci.
+struct TrayItems {
+    gpu: tauri::menu::CheckMenuItem<tauri::Wry>,
+}
+
+/// Icona nella barra di sistema, sempre presente: clic per aprire; menu con i profili d'uso,
+/// Apri ed Esci.
 fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem};
+    use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     if app.tray_by_id(TRAY_ID).is_some() {
         return Ok(());
     }
     let open = MenuItem::with_id(app, "open", "Apri MonitoringCraftTool", true, None::<&str>)?;
+    let gioco = MenuItem::with_id(app, "mode-gioco", "Modalità gioco", true, None::<&str>)?;
+    let ia = MenuItem::with_id(app, "mode-ia", "Modalità IA", true, None::<&str>)?;
+    let gpu = CheckMenuItem::with_id(app, "gpu-fissa", "GPU a frequenze fisse", true, false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Esci", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&open, &sep1, &gioco, &ia, &gpu, &sep2, &quit])?;
+    app.manage(TrayItems { gpu });
+    {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let st = tauri::async_runtime::spawn_blocking(profiles::state).await.unwrap_or_default();
+            sync_tray(&app, &st);
+        });
+    }
     let mut b = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("MonitoringCraftTool")
         .menu(&menu)
@@ -316,6 +418,21 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, ev| match ev.id().as_ref() {
             "open" => show_main(app),
             "quit" => app.exit(0),
+            "mode-gioco" | "mode-ia" => {
+                let mode = ev.id().as_ref().trim_start_matches("mode-").to_string();
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = apply_mode(app, mode).await;
+                });
+            }
+            "gpu-fissa" => {
+                // La spunta la decide lo stato reale, non il clic.
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let locked = tauri::async_runtime::spawn_blocking(profiles::state).await.map(|s| s.gpu_locked).unwrap_or(false);
+                    let _ = run_profile(app, if locked { "GpuAuto" } else { "GpuFissa" }.into()).await;
+                });
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, ev| {
@@ -346,11 +463,6 @@ fn autostart_set(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
     use tauri_plugin_autostart::ManagerExt;
     let al = app.autolaunch();
     if enabled { al.enable() } else { al.disable() }.map_err(|e| e.to_string())?;
-    if enabled {
-        create_tray(&app).map_err(|e| e.to_string())?;
-    } else {
-        let _ = app.remove_tray_by_id(TRAY_ID);
-    }
     Ok(autostart_enabled(&app))
 }
 
@@ -364,7 +476,7 @@ fn main() {
         .on_window_event(|window, event| {
             // Con l'avvio automatico attivo la X nasconde la finestra nella barra di sistema.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.app_handle().tray_by_id(TRAY_ID).is_some() {
+                if window.label() == "main" && autostart_enabled(window.app_handle()) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -372,9 +484,7 @@ fn main() {
         })
         .setup(|app| {
             let from_autostart = std::env::args().any(|a| a == "--autostart");
-            if autostart_enabled(app.handle()) {
-                create_tray(app.handle())?;
-            }
+            create_tray(app.handle())?;
             if !from_autostart {
                 show_main(app.handle());
             }
@@ -519,7 +629,13 @@ fn main() {
             autostart_set,
             net_adapters,
             alarms_set,
-            alarm_snooze
+            alarm_snooze,
+            profiles_state,
+            profiles_set_gpu,
+            profiles_run,
+            modes_get,
+            modes_set_scripts,
+            mode_apply
         ])
         .build(tauri::generate_context!())
         .expect("errore all'avvio di MonitoringCraftTool");
