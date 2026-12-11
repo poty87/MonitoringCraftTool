@@ -34,6 +34,9 @@ struct Engine {
     log_rev: u64,
     alarms: alarms::Alarms,
     auto_gpu: profiles::AutoGpu,
+    fans: mct_core::fans::FanEngine,
+    fan_error: Option<String>,
+    lhm_was_ok: bool,
 }
 
 struct AppState {
@@ -51,6 +54,8 @@ struct SamplePayload<'a> {
     log: LogStatus,
     log_error: Option<String>,
     alarms: Vec<alarms::AlarmStatus>,
+    fans: Vec<mct_core::fans::FanState>,
+    fan_error: Option<String>,
 }
 
 #[tauri::command]
@@ -368,7 +373,9 @@ async fn run_profile(app: tauri::AppHandle, action: String) -> Result<profiles::
 
 /// Aggiorna la spunta "GPU a frequenze fisse" nel menu della tray.
 fn sync_tray(app: &tauri::AppHandle, st: &profiles::ProfileState) {
-    if let Some(item) = app.try_state::<TrayItems>() {
+    let Some(slot) = app.try_state::<TraySlot>() else { return };
+    let guard = slot.0.lock().unwrap();
+    if let Some(item) = guard.as_ref() {
         let _ = item.gpu.set_checked(st.gpu_locked);
         let label = if st.gpu_locked && st.follows_curve {
             "GPU a frequenze fisse (curva attiva)".to_string()
@@ -380,6 +387,101 @@ fn sync_tray(app: &tauri::AppHandle, st: &profiles::ProfileState) {
         let _ = item.gpu.set_text(label);
         let _ = item.gpu_auto.set_checked(profiles::modes().gpu_auto);
     }
+}
+
+// ----- ventole
+
+fn fans_file() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("MonitoringCraftTool").join("ventole.json")
+}
+
+fn fans_load() -> mct_core::fans::FanConfig {
+    std::fs::read_to_string(fans_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn fans_store(c: &mct_core::fans::FanConfig) -> Result<(), String> {
+    let f = fans_file();
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&f, serde_json::to_string_pretty(c).unwrap_or_default()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn fans_get() -> mct_core::fans::FanConfig {
+    fans_load()
+}
+
+/// Salva i profili delle ventole e applica subito quello attivo.
+#[tauri::command]
+fn fans_save(config: mct_core::fans::FanConfig, state: tauri::State<'_, AppState>, app: tauri::AppHandle) -> Result<mct_core::fans::FanConfig, String> {
+    let mut config = config;
+    for p in &mut config.profili {
+        p.nome = p.nome.trim().to_string();
+        for c in p.ventole.values_mut() {
+            c.punti.retain(|(t, v)| t.is_finite() && v.is_finite());
+            c.punti.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+    }
+    if !config.attivo.is_empty() && !config.profili.iter().any(|p| p.nome == config.attivo) {
+        config.attivo.clear();
+    }
+    fans_store(&config)?;
+    state.engine.lock().map_err(|e| e.to_string())?.fans.set_config(config.clone());
+    refresh_tray_menu(&app);
+    let _ = app.emit("fans", &config);
+    Ok(config)
+}
+
+#[tauri::command]
+fn fans_activate(name: String, state: tauri::State<'_, AppState>, app: tauri::AppHandle) -> Result<mct_core::fans::FanConfig, String> {
+    let mut c = fans_load();
+    if !name.is_empty() && !c.profili.iter().any(|p| p.nome == name) {
+        return Err(format!("Profilo ventole \"{name}\" non trovato"));
+    }
+    c.attivo = name;
+    fans_save(c, state, app)
+}
+
+// ----- curva della GPU (lettura) e profili di Afterburner
+
+#[derive(Serialize)]
+struct GpuCurveInfo {
+    curve: Option<mct_core::nvapi::VfCurve>,
+    curve_error: Option<String>,
+    nvml: mct_core::nvapi::NvmlTuning,
+    ab_file: Option<String>,
+    ab_profiles: Vec<mct_core::nvapi::AbProfile>,
+    dump: Option<String>,
+}
+
+#[tauri::command]
+async fn gpu_curve_info() -> GpuCurveInfo {
+    tauri::async_runtime::spawn_blocking(|| {
+        let (curve, curve_error) = match mct_core::nvapi::NvApi::new().and_then(|n| n.read_curve(0)) {
+            Ok(c) => (Some(c), None),
+            Err(e) => (None, Some(e)),
+        };
+        let (ab_file, ab_profiles) = match mct_core::nvapi::find_ab_profiles() {
+            Some((p, txt)) => (Some(p.to_string_lossy().into_owned()), mct_core::nvapi::parse_ab_profiles(&txt)),
+            None => (None, vec![]),
+        };
+        let mut info = GpuCurveInfo { curve, curve_error, nvml: mct_core::nvapi::nvml_tuning(), ab_file, ab_profiles, dump: None };
+        // Copia su file per l'analisi (curva letta dal driver + profili di Afterburner).
+        let dir = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("MonitoringCraftTool");
+        let file = dir.join("gpu-diagnostica.json");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            if let Ok(txt) = serde_json::to_string_pretty(&info) {
+                if std::fs::write(&file, txt).is_ok() {
+                    info.dump = Some(file.to_string_lossy().into_owned());
+                }
+            }
+        }
+        info
+    })
+    .await
+    .unwrap_or(GpuCurveInfo { curve: None, curve_error: Some("errore interno".into()), nvml: Default::default(), ab_file: None, ab_profiles: vec![], dump: None })
 }
 
 // ----- avvio con il computer e icona nella barra di sistema
@@ -399,24 +501,49 @@ struct TrayItems {
     gpu_auto: tauri::menu::CheckMenuItem<tauri::Wry>,
 }
 
-/// Icona nella barra di sistema, sempre presente: clic per aprire; menu con i profili d'uso,
-/// Apri ed Esci.
+#[derive(Default)]
+struct TraySlot(Mutex<Option<TrayItems>>);
+
+/// Menu della tray: profili d'uso, GPU, profili delle ventole, Apri ed Esci.
+/// Si ricostruisce quando cambiano i profili delle ventole.
+fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+    let open = MenuItem::with_id(app, "open", "Apri MonitoringCraftTool", true, None::<&str>)?;
+    let gioco = MenuItem::with_id(app, "mode-gioco", "Modalità gioco", true, None::<&str>)?;
+    let ia = MenuItem::with_id(app, "mode-ia", "Modalità IA", true, None::<&str>)?;
+    let gpu = CheckMenuItem::with_id(app, "gpu-fissa", "GPU a frequenze fisse", true, profiles::GPU_LOCKED.load(Ordering::Relaxed), None::<&str>)?;
+    let gpu_auto = CheckMenuItem::with_id(app, "gpu-auto", "Frequenze fisse solo mentre l'LLM lavora", true, profiles::modes().gpu_auto, None::<&str>)?;
+    let fcfg = fans_load();
+    let fans = Submenu::with_id(app, "fans", "Ventole", true)?;
+    fans.append(&CheckMenuItem::with_id(app, "fan:", "Automatiche (BIOS)", true, fcfg.attivo.is_empty(), None::<&str>)?)?;
+    for p in &fcfg.profili {
+        fans.append(&CheckMenuItem::with_id(app, format!("fan:{}", p.nome), &p.nome, true, fcfg.attivo == p.nome, None::<&str>)?)?;
+    }
+    let quit = MenuItem::with_id(app, "quit", "Esci", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&open, &sep1, &gioco, &ia, &gpu, &gpu_auto, &sep2, &fans, &sep3, &quit])?;
+    if let Some(slot) = app.try_state::<TraySlot>() {
+        *slot.0.lock().unwrap() = Some(TrayItems { gpu, gpu_auto });
+    }
+    Ok(menu)
+}
+
+fn refresh_tray_menu(app: &tauri::AppHandle) {
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id(TRAY_ID), build_menu(app)) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+/// Icona nella barra di sistema, sempre presente: clic per aprire; menu con i profili.
 fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     if app.tray_by_id(TRAY_ID).is_some() {
         return Ok(());
     }
-    let open = MenuItem::with_id(app, "open", "Apri MonitoringCraftTool", true, None::<&str>)?;
-    let gioco = MenuItem::with_id(app, "mode-gioco", "Modalità gioco", true, None::<&str>)?;
-    let ia = MenuItem::with_id(app, "mode-ia", "Modalità IA", true, None::<&str>)?;
-    let gpu = CheckMenuItem::with_id(app, "gpu-fissa", "GPU a frequenze fisse", true, false, None::<&str>)?;
-    let gpu_auto = CheckMenuItem::with_id(app, "gpu-auto", "Frequenze fisse solo mentre l'LLM lavora", true, profiles::modes().gpu_auto, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Esci", true, None::<&str>)?;
-    let sep1 = PredefinedMenuItem::separator(app)?;
-    let sep2 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &sep1, &gioco, &ia, &gpu, &gpu_auto, &sep2, &quit])?;
-    app.manage(TrayItems { gpu, gpu_auto });
+    app.manage(TraySlot::default());
+    let menu = build_menu(app)?;
     {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -443,8 +570,10 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 if let Some(st) = app.try_state::<AppState>() {
                     let _ = modes_set_gpu_auto(enabled, st);
                 }
-                if let Some(t) = app.try_state::<TrayItems>() {
-                    let _ = t.gpu_auto.set_checked(enabled);
+                if let Some(t) = app.try_state::<TraySlot>() {
+                    if let Some(i) = t.0.lock().unwrap().as_ref() {
+                        let _ = i.gpu_auto.set_checked(enabled);
+                    }
                 }
                 let _ = app.emit("modes", modes_get());
             }
@@ -455,6 +584,12 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     let locked = tauri::async_runtime::spawn_blocking(profiles::state).await.map(|s| s.gpu_locked).unwrap_or(false);
                     let _ = run_profile(app, if locked { "GpuAuto" } else { "GpuFissa" }.into()).await;
                 });
+            }
+            id if id.starts_with("fan:") => {
+                let name = id.trim_start_matches("fan:").to_string();
+                if let Some(st) = app.try_state::<AppState>() {
+                    let _ = fans_activate(name, st, app.clone());
+                }
             }
             _ => {}
         })
@@ -526,6 +661,9 @@ fn main() {
                 log_rev: 0,
                 alarms: Default::default(),
                 auto_gpu: profiles::AutoGpu::new(),
+                fans: mct_core::fans::FanEngine::new(fans_load()),
+                fan_error: None,
+                lhm_was_ok: false,
             }));
             let interval_ms = Arc::new(AtomicU64::new(1000));
             let log_dir = app
@@ -612,10 +750,39 @@ fn main() {
                     let (alarm_status, fire) = e.alarms.check(sample.t, |id| {
                         cat.sensors.iter().position(|s| s.id == id).map(|i| sample.values[i])
                     });
+                    // Ventole: curva del profilo attivo, inviata a LibreHardwareMonitor.
+                    let lhm_ok = sample.sources.iter().any(|s| s.name == "LibreHardwareMonitor" && s.ok);
+                    if lhm_ok && !e.lhm_was_ok {
+                        e.fans.resend(); // LHM (ri)partito: riapplica tutto
+                    }
+                    e.lhm_was_ok = lhm_ok;
+                    let (fan_set, fan_states) = e.fans.tick(|id| {
+                        cat.sensors.iter().position(|s| s.id == id).map(|i| sample.values[i])
+                    });
+                    if lhm_ok {
+                        for (id, v) in fan_set {
+                            match e.monitor.set_fan(&id, v) {
+                                Ok(()) => e.fan_error = None,
+                                Err(err) => {
+                                    e.fan_error = Some(format!("Ventola {id}: {err}"));
+                                    e.fans.resend();
+                                }
+                            }
+                        }
+                    } else if e.fans.active().is_some() {
+                        e.fan_error = Some("LibreHardwareMonitor non attivo: ventole al BIOS".into());
+                    }
                     let log = e.logger.as_ref().map(|l| l.status()).unwrap_or_else(Logger::inactive);
                     let _ = handle.emit(
                         "sample",
-                        SamplePayload { sample: &sample, log, log_error: e.log_error.clone(), alarms: alarm_status },
+                        SamplePayload {
+                            sample: &sample,
+                            log,
+                            log_error: e.log_error.clone(),
+                            alarms: alarm_status,
+                            fans: fan_states,
+                            fan_error: e.fan_error.clone(),
+                        },
                     );
                     if let Some(action) = e.auto_gpu.tick(sample.llm_busy) {
                         let (app, eng) = (handle.clone(), engine.clone());
@@ -683,6 +850,10 @@ fn main() {
             modes_get,
             modes_set_scripts,
             modes_set_gpu_auto,
+            fans_get,
+            fans_save,
+            fans_activate,
+            gpu_curve_info,
             mode_apply
         ])
         .build(tauri::generate_context!())
@@ -690,6 +861,14 @@ fn main() {
     app.run(|handle, event| {
         // LibreHardwareMonitor vive insieme all'app: quando l'app esce lo chiudiamo.
         if let tauri::RunEvent::Exit = event {
+            // Ventole restituite al BIOS prima di chiudere LHM.
+            if let Some(st) = handle.try_state::<AppState>() {
+                if let Ok(mut e) = st.engine.lock() {
+                    for id in e.fans.release_all() {
+                        let _ = e.monitor.set_fan(&id, None);
+                    }
+                }
+            }
             if let Ok(script) = lhm_script(handle) {
                 lhm::stop(&script);
             }

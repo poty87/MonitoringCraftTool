@@ -10,8 +10,10 @@
 //! - `sources::nvml`: driver NVIDIA (GPU)
 //! - `sources::llm`: Ollama, LM Studio, llama.cpp
 
+pub mod fans;
 pub mod history;
 pub mod logger;
+pub mod nvapi;
 pub mod sources;
 
 use serde::Serialize;
@@ -181,6 +183,11 @@ impl Monitor {
 
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Imposta (o restituisce al BIOS) una ventola tramite LibreHardwareMonitor.
+    pub fn set_fan(&self, id: &str, pct: Option<f64>) -> Result<(), String> {
+        self.lhm.set_control(id, pct)
     }
 
     pub fn reset_minmax(&mut self) {

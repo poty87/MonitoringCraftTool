@@ -164,6 +164,7 @@
   };
   const demoProfile = { supported: true, gpu_locked: false, gpu_mhz: 0, mem_mhz: 0, gpu_target: ",9751", follows_curve: false, last_action: "", last_result: "", last_ok: true, last_when: "" };
   const demoModes = { gioco: "C:\\Users\\poty\\local-llm\\modalita-gioco.ps1", ia: "C:\\Users\\poty\\local-llm\\modalita-ai.ps1", attiva: "ia", gpu_auto: true };
+  const demoFans = { attivo: "Silenzioso", profili: [{ nome: "Silenzioso", ventole: {} }, { nome: "Gaming", ventole: {} }] };
   let alarmRules = [];
   const alarmState = new Map();
 
@@ -212,6 +213,18 @@
         case "modes_get": return { ...demoModes, running: null };
         case "modes_set_scripts": demoModes.gioco = a.gioco; demoModes.ia = a.ia; return { ...demoModes };
         case "modes_set_gpu_auto": demoModes.gpu_auto = a.enabled; return { ...demoModes, running: null };
+        case "fans_get": return JSON.parse(JSON.stringify(demoFans));
+        case "fans_save": Object.assign(demoFans, JSON.parse(JSON.stringify(a.config))); return JSON.parse(JSON.stringify(demoFans));
+        case "fans_activate": demoFans.attivo = a.name; return JSON.parse(JSON.stringify(demoFans));
+        case "gpu_curve_info": {
+          const base = (mv) => Math.min(2040, 210 + (mv - 450) * 2.6);
+          const prof = (topMv, topMhz) => { const pts = []; for (let mv = 450; mv <= 1150; mv += 6.25) { const eff = Math.min(topMhz, topMhz - (topMv - mv) * 3.1); pts.push({ mv, base: base(mv), offset: Math.max(eff, 210) - base(mv) }); } return pts; };
+          const p1 = prof(925, 1980), st = prof(875, 1845);
+          return { curve: { gpu: "NVIDIA GeForce RTX 3090", bus: 20, points: st.map((p) => ({ uv: p.mv * 1000, khz: Math.round((p.base + p.offset) * 1000), delta_raw: Math.round(p.offset * 2000) })) },
+            nvml: { gpc_offset_mhz: -300, mem_offset_mhz: 600, power_limit_w: 350, power_default_w: 350, power_min_w: 100, power_max_w: 365 },
+            ab_file: "C:\\Program Files (x86)\\MSI Afterburner\\Profiles\\VEN_10DE.cfg", dump: "C:\\ProgramData\\MonitoringCraftTool\\gpu-diagnostica.json",
+            ab_profiles: [{ name: "Profile1", power_limit: 100, mem_offset: 600, points: p1, max_mhz: 1980, max_mv: 925 }, { name: "Startup", power_limit: 100, mem_offset: 600, points: st, max_mhz: 1845, max_mv: 875 }] };
+        }
         case "mode_apply":
           demoModes.attiva = a.mode;
           if (a.mode === "gioco") { demoProfile.gpu_locked = false; demoProfile.gpu_mhz = 0; }
