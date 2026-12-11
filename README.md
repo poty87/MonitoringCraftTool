@@ -101,7 +101,9 @@ bottone o dal menu della tray; chiudendo l'app le ventole tornano al BIOS. Va di
 ### Curva tensione/frequenza della GPU
 
 L'app legge la curva attiva dal driver NVIDIA (NVAPI) e i profili salvati da MSI Afterburner, e li mostra a confronto.
-Per ora è solo lettura: l'applicazione dei profili arriverà dopo la verifica dei valori.
+I profili 1-5 di Afterburner si importano nell'app e si applicano con un bottone o dalla tray (curva + limite di potenza);
+l'app riapplica l'ultimo all'avvio. La scrittura passa dall'attività pianificata `MonitoringCraftTool - GpuProfilo`
+(il programma con `--gpu-apply`); dopo ogni scrittura la curva viene riletta e, se non coincide, torna quella di fabbrica.
 
 ## Impatto sulle prestazioni
 

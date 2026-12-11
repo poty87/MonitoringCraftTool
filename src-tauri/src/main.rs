@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alarms;
+mod gpuprof;
 mod lhm;
 mod profiles;
 mod settings;
@@ -389,6 +390,10 @@ fn sync_tray(app: &tauri::AppHandle, st: &profiles::ProfileState) {
     }
 }
 
+async fn tokio_sleep(secs: u64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(Duration::from_secs(secs))).await;
+}
+
 // ----- ventole
 
 fn fans_file() -> PathBuf {
@@ -484,6 +489,46 @@ async fn gpu_curve_info() -> GpuCurveInfo {
     .unwrap_or(GpuCurveInfo { curve: None, curve_error: Some("errore interno".into()), nvml: Default::default(), ab_file: None, ab_profiles: vec![], dump: None })
 }
 
+// ----- profili GPU (curva + limite di potenza)
+
+#[tauri::command]
+fn gpu_profiles_get() -> gpuprof::GpuProfiles {
+    gpuprof::load()
+}
+
+#[tauri::command]
+fn gpu_profiles_import(app: tauri::AppHandle) -> Result<gpuprof::GpuProfiles, String> {
+    let c = gpuprof::import_afterburner()?;
+    refresh_tray_menu(&app);
+    Ok(c)
+}
+
+#[tauri::command]
+fn gpu_profiles_delete(nome: String, app: tauri::AppHandle) -> Result<gpuprof::GpuProfiles, String> {
+    let mut c = gpuprof::load();
+    c.profili.retain(|p| p.nome != nome);
+    gpuprof::save(&c)?;
+    refresh_tray_menu(&app);
+    Ok(c)
+}
+
+#[tauri::command]
+async fn gpu_profile_apply(nome: String, app: tauri::AppHandle) -> Result<String, String> {
+    apply_gpu_profile(app, nome, true).await
+}
+
+async fn apply_gpu_profile(app: tauri::AppHandle, nome: String, notify_ok: bool) -> Result<String, String> {
+    let res = tauri::async_runtime::spawn_blocking(move || gpuprof::apply(&nome)).await.map_err(|e| e.to_string())?;
+    refresh_tray_menu(&app);
+    let _ = app.emit("gpu-profiles", gpuprof::load());
+    if notify_ok || res.is_err() {
+        use tauri_plugin_notification::NotificationExt;
+        let body = match &res { Ok(m) => m.clone(), Err(e) => format!("Profilo GPU: {e}") };
+        let _ = app.notification().builder().title("MonitoringCraftTool").body(body).show();
+    }
+    res
+}
+
 // ----- avvio con il computer e icona nella barra di sistema
 
 const TRAY_ID: &str = "mct-tray";
@@ -513,6 +558,13 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     let ia = MenuItem::with_id(app, "mode-ia", "Modalità IA", true, None::<&str>)?;
     let gpu = CheckMenuItem::with_id(app, "gpu-fissa", "GPU a frequenze fisse", true, profiles::GPU_LOCKED.load(Ordering::Relaxed), None::<&str>)?;
     let gpu_auto = CheckMenuItem::with_id(app, "gpu-auto", "Frequenze fisse solo mentre l'LLM lavora", true, profiles::modes().gpu_auto, None::<&str>)?;
+    let gcfg = gpuprof::load();
+    let gpu_menu = Submenu::with_id(app, "gpuprof", "Profilo GPU", true)?;
+    gpu_menu.append(&CheckMenuItem::with_id(app, "gpu:", "Curva di fabbrica", true, gcfg.attivo.is_empty(), None::<&str>)?)?;
+    for p in &gcfg.profili {
+        let label = format!("{} ({:.0} MHz a {:.0} mV)", p.nome, p.max_mhz, p.max_mv);
+        gpu_menu.append(&CheckMenuItem::with_id(app, format!("gpu:{}", p.nome), label, true, gcfg.attivo == p.nome, None::<&str>)?)?;
+    }
     let fcfg = fans_load();
     let fans = Submenu::with_id(app, "fans", "Ventole", true)?;
     fans.append(&CheckMenuItem::with_id(app, "fan:", "Automatiche (BIOS)", true, fcfg.attivo.is_empty(), None::<&str>)?)?;
@@ -523,7 +575,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &sep1, &gioco, &ia, &gpu, &gpu_auto, &sep2, &fans, &sep3, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &sep1, &gioco, &ia, &gpu, &gpu_auto, &sep2, &gpu_menu, &fans, &sep3, &quit])?;
     if let Some(slot) = app.try_state::<TraySlot>() {
         *slot.0.lock().unwrap() = Some(TrayItems { gpu, gpu_auto });
     }
@@ -585,6 +637,13 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     let _ = run_profile(app, if locked { "GpuAuto" } else { "GpuFissa" }.into()).await;
                 });
             }
+            id if id.starts_with("gpu:") => {
+                let nome = id.trim_start_matches("gpu:").to_string();
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = apply_gpu_profile(app, nome, true).await;
+                });
+            }
             id if id.starts_with("fan:") => {
                 let name = id.trim_start_matches("fan:").to_string();
                 if let Some(st) = app.try_state::<AppState>() {
@@ -625,6 +684,10 @@ fn autostart_set(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
 }
 
 fn main() {
+    // Modalita' con privilegi, avviata dall'attivita' pianificata: applica il profilo GPU ed esce.
+    if std::env::args().any(|a| a == "--gpu-apply") {
+        std::process::exit(gpuprof::run_elevated());
+    }
     let app = tauri::Builder::default()
         // Una sola istanza: riaprendo il programma si mostra la finestra gia' aperta.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
@@ -643,6 +706,16 @@ fn main() {
         .setup(|app| {
             let from_autostart = std::env::args().any(|a| a == "--autostart");
             create_tray(app.handle())?;
+            // Come faceva Afterburner: all'avvio si riapplica l'ultimo profilo GPU
+            // (la curva si perde a ogni riavvio di Windows o del driver).
+            if !gpuprof::load().attivo.is_empty() {
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio_sleep(8).await;
+                    let nome = gpuprof::load().attivo;
+                    let _ = apply_gpu_profile(h, nome, false).await;
+                });
+            }
             if !from_autostart {
                 show_main(app.handle());
             }
@@ -854,6 +927,10 @@ fn main() {
             fans_save,
             fans_activate,
             gpu_curve_info,
+            gpu_profiles_get,
+            gpu_profiles_import,
+            gpu_profiles_delete,
+            gpu_profile_apply,
             mode_apply
         ])
         .build(tauri::generate_context!())

@@ -164,6 +164,12 @@
   };
   const demoProfile = { supported: true, gpu_locked: false, gpu_mhz: 0, mem_mhz: 0, gpu_target: ",9751", follows_curve: false, last_action: "", last_result: "", last_ok: true, last_when: "" };
   const demoModes = { gioco: "C:\\Users\\poty\\local-llm\\modalita-gioco.ps1", ia: "C:\\Users\\poty\\local-llm\\modalita-ai.ps1", attiva: "ia", gpu_auto: true };
+  const demoGpu = { attivo: "Profilo 2", profili: [
+    { nome: "Profilo 1", max_mhz: 1980, max_mv: 925, power_limit: 100, mem_offset: 600, punti: [] },
+    { nome: "Profilo 2", max_mhz: 1845, max_mv: 850, power_limit: 100, mem_offset: 600, punti: [] },
+    { nome: "Profilo 3", max_mhz: 1845, max_mv: 875, power_limit: 100, mem_offset: 600, punti: [] },
+    { nome: "Profilo 4", max_mhz: 1845, max_mv: 875, power_limit: 85, mem_offset: 600, punti: [] },
+    { nome: "Profilo 5", max_mhz: 1845, max_mv: 875, power_limit: 70, mem_offset: 600, punti: [] }] };
   const demoFans = { attivo: "Silenzioso", profili: [{ nome: "Silenzioso", ventole: {} }, { nome: "Gaming", ventole: {} }] };
   let alarmRules = [];
   const alarmState = new Map();
@@ -225,6 +231,9 @@
             ab_file: "C:\\Program Files (x86)\\MSI Afterburner\\Profiles\\VEN_10DE.cfg", dump: "C:\\ProgramData\\MonitoringCraftTool\\gpu-diagnostica.json",
             ab_profiles: [{ name: "Profile1", power_limit: 100, mem_offset: 600, points: p1, max_mhz: 1980, max_mv: 925 }, { name: "Startup", power_limit: 100, mem_offset: 600, points: st, max_mhz: 1845, max_mv: 875 }] };
         }
+        case "gpu_profiles_get": case "gpu_profiles_import": return JSON.parse(JSON.stringify(demoGpu));
+        case "gpu_profiles_delete": demoGpu.profili = demoGpu.profili.filter((p) => p.nome !== a.nome); return JSON.parse(JSON.stringify(demoGpu));
+        case "gpu_profile_apply": demoGpu.attivo = a.nome; return a.nome ? `${a.nome} applicato: 127 punti della curva, limite di potenza 100% (350 W)` : "Curva di fabbrica ripristinata, limite di potenza 100% (350 W)";
         case "mode_apply":
           demoModes.attiva = a.mode;
           if (a.mode === "gioco") { demoProfile.gpu_locked = false; demoProfile.gpu_mhz = 0; }

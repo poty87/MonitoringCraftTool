@@ -288,3 +288,4 @@ details.others[open] > summary { margin-bottom: 10px; }
 .fan-svg .fan-dot { fill: var(--warning, #e0a000); }
 .vf-chart { width: 100%; height: auto; margin: 10px 0; background: var(--surface-2); border-radius: 8px; }
 .row-btns label { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; }
+.fan-btns.deleting .mode-btn[data-gp]:not([data-gp=""]) { border-color: var(--critical); }

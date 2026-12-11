@@ -998,13 +998,20 @@ function renderProfiles() {
         Chiudendo l'app tutte le ventole tornano al BIOS. <b>Disattiva il controllo ventole di Armoury Crate (Fan Xpert)</b>,
         altrimenti i due programmi si contendono le ventole.</p>
     </section>
+    <section class="card"><div class="card-head"><h2>Profili della GPU</h2></div>
+      <div class="fan-btns" id="gp-btns"></div>
+      <div class="row-btns"><button id="gp-import">Importa i profili da Afterburner</button><button id="gp-del">Elimina un profilo…</button></div>
+      <div class="prof-msg" id="gp-msg"></div>
+      <p class="help">Ogni profilo applica la curva tensione/frequenza e il limite di potenza salvati in Afterburner (le memorie per ora no).
+        Dopo la scrittura l'app rilegge la curva e, se non coincide, rimette quella di fabbrica. All'avvio di Windows l'app riapplica
+        l'ultimo profilo scelto, come faceva Afterburner: <b>tieni Afterburner chiuso o disinstallalo</b>, altrimenti all'avvio applica il suo.</p>
+    </section>
     <section class="card"><div class="card-head"><h2>Curva tensione/frequenza della GPU</h2></div>
       <div class="row-btns"><button id="vf-read">Leggi la curva dal driver</button>
         <label>Confronta con <select id="vf-ab"></select></label></div>
       <canvas id="vf-chart" class="vf-chart" width="900" height="320"></canvas>
       <div class="help" id="vf-info"></div>
-      <p class="help">Per ora l'app <b>legge soltanto</b>: la curva attiva nel driver e i profili salvati da Afterburner, per verificare
-        che i valori coincidano. Quando lo confermi sul tuo PC, nel passo successivo arriva l'applicazione dei profili dall'app.</p>
+      <p class="help">Il grafico confronta la curva attiva nel driver con quella di un profilo di Afterburner.</p>
     </section>
     <section class="card"><div class="card-head"><h2>Script delle modalità</h2></div>
       <p class="help">Ogni modalità esegue uno script PowerShell con i tuoi permessi, compresi i messaggi di conferma che mostra.
@@ -1048,6 +1055,47 @@ function renderProfiles() {
   loadProfiles().then(() => updateProfiles(true));
   initFans();
   initVf();
+  initGpuProfiles();
+}
+
+// ------------------------------------------------------------------ profili GPU
+let gpCfg = { attivo: "", profili: [] }, gpBusy = false;
+async function initGpuProfiles() {
+  gpCfg = await api.invoke("gpu_profiles_get").catch(() => gpCfg);
+  renderGpuProfiles();
+  const say = (t, ok) => { const m = $("gp-msg"); if (m) { m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; } };
+  $("gp-import").addEventListener("click", async () => {
+    try { gpCfg = await api.invoke("gpu_profiles_import"); renderGpuProfiles(); say(`Importati ${gpCfg.profili.length} profili.`, true); }
+    catch (e) { say(String(e), false); }
+  });
+  $("gp-del").addEventListener("click", () => {
+    const box = $("gp-btns");
+    box.classList.toggle("deleting");
+    say(box.classList.contains("deleting") ? "Clicca il profilo da eliminare (di nuovo il bottone per annullare)." : "", true);
+  });
+  window.gpSay = say;
+}
+function renderGpuProfiles() {
+  const box = $("gp-btns"); if (!box) return;
+  const items = [{ nome: "", label: "Curva di fabbrica", sub: "" }, ...gpCfg.profili.map((p) => ({ nome: p.nome, label: p.nome,
+    sub: `${Math.round(p.max_mhz)} MHz a ${Math.round(p.max_mv)} mV${p.power_limit ? ` · PL ${p.power_limit}%` : ""}` }))];
+  box.innerHTML = items.map((i) => `<button class="mode-btn small ${gpCfg.attivo === i.nome ? "on" : ""}" data-gp="${esc(i.nome)}"><b>${esc(i.label)}</b>${i.sub ? `<span>${esc(i.sub)}</span>` : ""}</button>`).join("")
+    + (gpCfg.profili.length ? "" : `<p class="help">Nessun profilo: premi <b>Importa i profili da Afterburner</b>.</p>`);
+  box.querySelectorAll("[data-gp]").forEach((b) => b.addEventListener("click", async () => {
+    if (gpBusy) return;
+    const nome = b.dataset.gp;
+    if (box.classList.contains("deleting")) {
+      if (!nome) return;
+      gpCfg = await api.invoke("gpu_profiles_delete", { nome }); box.classList.remove("deleting"); renderGpuProfiles(); window.gpSay?.(`${nome} eliminato.`, true); return;
+    }
+    gpBusy = true; b.classList.add("busy"); box.querySelectorAll("button").forEach((x) => (x.disabled = true));
+    try { window.gpSay?.(await api.invoke("gpu_profile_apply", { nome }), true); }
+    catch (e) { window.gpSay?.(String(e), false); }
+    gpBusy = false;
+    gpCfg = await api.invoke("gpu_profiles_get").catch(() => gpCfg);
+    renderGpuProfiles();
+    readVf();
+  }));
 }
 
 // ------------------------------------------------------------------ ventole
@@ -1408,4 +1456,6 @@ $("upd-badge").addEventListener("click", () => setTab("settings"));
   api.listen("sample", (ev) => onSample(ev.payload));
   api.listen("profiles", (ev) => { profState = ev.payload; updateProfiles(); });
   api.listen("modes", (ev) => { modeState = ev.payload; updateProfiles(); });
+  api.listen("gpu-profiles", (ev) => { gpCfg = ev.payload; renderGpuProfiles(); });
+  api.listen("fans", (ev) => { fanCfg = ev.payload; renderFanButtons(); });
 })();

@@ -35,6 +35,12 @@ const ID_CLK_MASKS: u32 = 0x507B_4B59; // ClockClientClkVfPointsGetInfo
 const ID_VFP_STATUS: u32 = 0x2153_7AD4; // ClockClientClkVfPointsGetStatus
 const ID_VFP_GET_CONTROL: u32 = 0x23F1_B133; // ClockClientClkVfPointsGetControl
 const ID_VFP_SET_CONTROL: u32 = 0x0733_E009; // ClockClientClkVfPointsSetControl
+const ID_GET_PSTATES20: u32 = 0x6FF8_1213; // NvAPI_GPU_GetPstates20 (pubblica)
+
+// NV_GPU_PERF_PSTATES20_INFO_V2 (SDK pubblico di NVAPI)
+const PS20_SIZE: usize = 20 + 16 * PS20_PSTATE + 4 + 4 * 24; // 0x1CF8
+const PS20_PSTATE: usize = 8 + 8 * PS20_CLOCK + 4 * 24;
+const PS20_CLOCK: usize = 44;
 
 const N: usize = 255;
 const HDR: usize = 4 + 32 + 32;
@@ -204,6 +210,56 @@ mod imp {
             Ok(VfCurve { gpu: self.name(gpu), bus: self.bus(gpu), points })
         }
 
+        /// Scostamenti di core e memorie dello stato P0 (kHz) secondo Pstates20.
+        pub fn pstate_offsets(&self, gpu: usize) -> Result<(Option<i32>, Option<i32>), String> {
+            let mut b = Buf(vec![0u32; PS20_SIZE.div_ceil(4)]);
+            let v = (PS20_SIZE as u32) | (2 << 16);
+            b.bytes_mut()[..4].copy_from_slice(&v.to_le_bytes());
+            self.call(gpu, ID_GET_PSTATES20, &mut b, "GetPstates20")?;
+            let d = b.bytes();
+            let (nps, ncl) = (rd_u32(d, 8) as usize, rd_u32(d, 12) as usize);
+            let (mut core, mut mem) = (None, None);
+            for i in 0..nps.min(16) {
+                let po = 20 + i * PS20_PSTATE;
+                if rd_u32(d, po) != 0 {
+                    continue; // solo P0
+                }
+                for k in 0..ncl.min(8) {
+                    let co = po + 8 + k * PS20_CLOCK;
+                    let delta = rd_i32(d, co + 12);
+                    match rd_u32(d, co) {
+                        0 => core = Some(delta),
+                        4 => mem = Some(delta),
+                        _ => {}
+                    }
+                }
+            }
+            Ok((core, mem))
+        }
+
+        /// Applica gli scostamenti indicati per tensione (uV -> kHz); i punti non nominati
+        /// vanno a zero. Poi rilegge: se i valori non coincidono rimette la curva di fabbrica.
+        pub fn apply_curve(&self, gpu: usize, target: &[(u32, i32)]) -> Result<usize, String> {
+            let cur = self.read_curve(gpu)?;
+            let deltas: Vec<i32> = cur
+                .points
+                .iter()
+                .map(|p| target.iter().find(|t| t.0.abs_diff(p.uv) <= 1000).map(|t| t.1).unwrap_or(0))
+                .collect();
+            let matched = cur.points.iter().filter(|p| target.iter().any(|t| t.0.abs_diff(p.uv) <= 1000)).count();
+            if !target.is_empty() && matched * 10 < cur.points.len() * 9 {
+                return Err(format!("La curva del profilo non corrisponde a questa GPU ({matched} punti su {})", cur.points.len()));
+            }
+            self.write_deltas(gpu, Some(&deltas))?;
+            let back = self.read_curve(gpu)?;
+            let ok = back.points.len() == deltas.len() && back.points.iter().zip(&deltas).all(|(p, d)| p.delta_raw == *d);
+            if !ok {
+                let _ = self.write_deltas(gpu, None);
+                return Err("La curva riletta non corrisponde a quella scritta: rimessa la curva di fabbrica".into());
+            }
+            Ok(matched)
+        }
+
         /// Imposta lo scostamento grezzo di ogni punto (stesso ordine di `read_curve`).
         /// `None` = scostamento a zero su tutta la curva (curva di fabbrica).
         pub fn write_deltas(&self, gpu: usize, deltas: Option<&[i32]>) -> Result<(), String> {
@@ -252,6 +308,12 @@ impl NvApi {
     pub fn write_deltas(&self, _gpu: usize, _d: Option<&[i32]>) -> Result<(), String> {
         Err("NVAPI disponibile solo su Windows".into())
     }
+    pub fn apply_curve(&self, _gpu: usize, _t: &[(u32, i32)]) -> Result<usize, String> {
+        Err("NVAPI disponibile solo su Windows".into())
+    }
+    pub fn pstate_offsets(&self, _gpu: usize) -> Result<(Option<i32>, Option<i32>), String> {
+        Err("NVAPI disponibile solo su Windows".into())
+    }
 }
 
 // ----- profili di MSI Afterburner
@@ -284,7 +346,7 @@ pub struct AbProfile {
 /// punto tre float: tensione (mV), frequenza di fabbrica (MHz), scostamento (MHz).
 pub fn parse_ab_curve(hex: &str) -> Option<Vec<AbPoint>> {
     let hex = hex.trim();
-    if hex.len() < 24 || hex.len() % 2 != 0 {
+    if hex.len() < 24 || !hex.len().is_multiple_of(2) {
         return None;
     }
     let b: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16)).collect::<Result<_, _>>().ok()?;
@@ -400,6 +462,10 @@ mod tests {
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct NvmlTuning {
+    /// Scostamenti di P0 letti con NVAPI Pstates20 (kHz, grezzi).
+    pub ps20_core_khz: Option<i32>,
+    pub ps20_mem_khz: Option<i32>,
+    pub ps20_error: Option<String>,
     pub gpc_offset_mhz: Option<i32>,
     pub mem_offset_mhz: Option<i32>,
     pub power_limit_w: Option<f64>,
@@ -410,6 +476,26 @@ pub struct NvmlTuning {
 }
 
 pub fn nvml_tuning() -> NvmlTuning {
+    let mut t = nvml_only();
+    match NvApi::new().and_then(|n| n.pstate_offsets(0)) {
+        Ok((c, m)) => (t.ps20_core_khz, t.ps20_mem_khz) = (c, m),
+        Err(e) => t.ps20_error = Some(e),
+    }
+    t
+}
+
+/// Imposta il limite di potenza in percentuale del valore di fabbrica (serve l'amministratore).
+pub fn set_power_limit_pct(pct: u32) -> Result<f64, String> {
+    let nvml = nvml_wrapper::Nvml::init().map_err(|e| e.to_string())?;
+    let mut d = nvml.device_by_index(0).map_err(|e| e.to_string())?;
+    let def = d.power_management_limit_default().map_err(|e| e.to_string())?;
+    let c = d.power_management_limit_constraints().map_err(|e| e.to_string())?;
+    let mw = ((def as u64 * pct as u64) / 100).clamp(c.min_limit as u64, c.max_limit as u64) as u32;
+    d.set_power_management_limit(mw).map_err(|e| format!("limite di potenza: {e}"))?;
+    Ok(mw as f64 / 1000.0)
+}
+
+fn nvml_only() -> NvmlTuning {
     let nvml = match nvml_wrapper::Nvml::init() {
         Ok(n) => n,
         Err(e) => return NvmlTuning { error: Some(e.to_string()), ..Default::default() },
@@ -426,6 +512,6 @@ pub fn nvml_tuning() -> NvmlTuning {
         power_default_w: d.power_management_limit_default().ok().map(|v| v as f64 / 1000.0),
         power_min_w: c.as_ref().map(|c| c.min_limit as f64 / 1000.0),
         power_max_w: c.as_ref().map(|c| c.max_limit as f64 / 1000.0),
-        error: None,
+        ..Default::default()
     }
 }
