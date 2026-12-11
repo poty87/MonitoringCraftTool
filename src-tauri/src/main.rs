@@ -1,6 +1,7 @@
 // Nasconde la console su Windows nella build di release
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod alarms;
 mod lhm;
 mod settings;
 mod update;
@@ -30,6 +31,7 @@ struct Engine {
     log_session: String,
     log_part: u32,
     log_rev: u64,
+    alarms: alarms::Alarms,
 }
 
 struct AppState {
@@ -46,6 +48,7 @@ struct SamplePayload<'a> {
     sample: &'a Sample,
     log: LogStatus,
     log_error: Option<String>,
+    alarms: Vec<alarms::AlarmStatus>,
 }
 
 #[tauri::command]
@@ -214,6 +217,76 @@ fn lhm_start(app: tauri::AppHandle) -> Result<(), String> {
     lhm::start(&lhm_script(&app)?)
 }
 
+// ----- allarmi
+
+#[tauri::command]
+fn alarms_set(rules: Vec<alarms::AlarmRule>, state: tauri::State<'_, AppState>) {
+    state.engine.lock().unwrap().alarms.set_rules(rules);
+}
+
+/// Posticipa un allarme (o tutti, senza id) di `minutes` minuti.
+#[tauri::command]
+fn alarm_snooze(id: Option<String>, minutes: u64, state: tauri::State<'_, AppState>) {
+    let now = chrono::Utc::now().timestamp_millis();
+    state.engine.lock().unwrap().alarms.snooze(id.as_deref(), minutes.clamp(1, 24 * 60), now);
+}
+
+/// Notifica di Windows (con il suo suono) e richiamo dell'attenzione sulla finestra.
+fn notify_alarms(app: &tauri::AppHandle, fire: Vec<alarms::Fire>) {
+    use tauri_plugin_notification::NotificationExt;
+    for f in fire {
+        let _ = app.notification().builder().title(&f.title).body(&f.body).show();
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+    }
+}
+
+// ----- schede di rete fisiche (per distinguerle da quelle virtuali nella scheda Rete)
+
+#[derive(Serialize)]
+struct NetAdapter {
+    name: String,
+    description: String,
+    status: String,
+}
+
+/// Elenco delle schede di rete fisiche secondo Windows (Get-NetAdapter -Physical).
+#[tauri::command]
+async fn net_adapters() -> Result<Vec<NetAdapter>, String> {
+    if !cfg!(target_os = "windows") {
+        return Err("Disponibile solo su Windows".into());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-Command",
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-NetAdapter -Physical | ForEach-Object { $_.Name + \"`t\" + $_.InterfaceDescription + \"`t\" + $_.Status }",
+        ]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.trim_end().split('\t');
+                let name = it.next()?.trim().to_string();
+                (!name.is_empty()).then(|| NetAdapter {
+                    name,
+                    description: it.next().unwrap_or("").trim().to_string(),
+                    status: it.next().unwrap_or("").trim().to_string(),
+                })
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // ----- avvio con il computer e icona nella barra di sistema
 
 const TRAY_ID: &str = "mct-tray";
@@ -287,6 +360,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--autostart"])))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .on_window_event(|window, event| {
             // Con l'avvio automatico attivo la X nasconde la finestra nella barra di sistema.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -317,6 +391,7 @@ fn main() {
                 log_session: String::new(),
                 log_part: 0,
                 log_rev: 0,
+                alarms: Default::default(),
             }));
             let interval_ms = Arc::new(AtomicU64::new(1000));
             let log_dir = app
@@ -399,8 +474,19 @@ fn main() {
                             }
                         }
                     }
+                    let cat = e.monitor.catalog();
+                    let (alarm_status, fire) = e.alarms.check(sample.t, |id| {
+                        cat.sensors.iter().position(|s| s.id == id).map(|i| sample.values[i])
+                    });
                     let log = e.logger.as_ref().map(|l| l.status()).unwrap_or_else(Logger::inactive);
-                    let _ = handle.emit("sample", SamplePayload { sample: &sample, log, log_error: e.log_error.clone() });
+                    let _ = handle.emit(
+                        "sample",
+                        SamplePayload { sample: &sample, log, log_error: e.log_error.clone(), alarms: alarm_status },
+                    );
+                    drop(guard);
+                    if !fire.is_empty() {
+                        notify_alarms(&handle, fire);
+                    }
                 }
                 let wait = Duration::from_millis(interval_ms.load(Ordering::Relaxed));
                 std::thread::sleep(wait.saturating_sub(started.elapsed()));
@@ -430,7 +516,10 @@ fn main() {
             update::install_update,
             update::app_version,
             autostart_get,
-            autostart_set
+            autostart_set,
+            net_adapters,
+            alarms_set,
+            alarm_snooze
         ])
         .build(tauri::generate_context!())
         .expect("errore all'avvio di MonitoringCraftTool");

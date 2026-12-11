@@ -10,13 +10,19 @@ tutto ciò che oggi richiede Gestione attività, MSI Afterburner e HWiNFO.
   Ogni riquadro può mostrare il grafico (1 min, 5 min, 15 min, 1 ora) e si riordina trascinandolo.
   Senza grafico il riquadro diventa piccolo. I riquadri sono colorati in modo tenue in base al componente
   (CPU blu, GPU verde, memoria viola, scheda madre arancio, dischi giallo, rete turchese, LLM rosa);
-  il pallino nel riquadro permette di scegliere un altro colore o nessuno.
+  il pallino nel riquadro permette di scegliere un altro colore (18 disponibili) o nessuno.
+  I riquadri si riordinano trascinandoli per l'intestazione.
+- **Allarmi**: la campanella di un riquadro imposta una soglia (sopra o sotto un valore, es. VRAM ≥ 80 °C).
+  Quando scatta arrivano una notifica di Windows (ripetuta ogni minuto), un segnale acustico e una barra
+  rossa nell'app, da cui si può posticipare di 15 minuti o di un'ora. Funziona anche con l'app nella tray.
+- **Rete**: in cima alla scheda le velocità di download e upload di ogni scheda di rete fisica;
+  le schede virtuali e di sistema sono raggruppate in fondo.
 - **Grafici storici**: l'app tiene in memoria l'ultima ora di tutti i sensori. Il pulsante
   con la linea accanto a un sensore apre il suo grafico direttamente nella scheda.
 - **Registrazione su file**: scheda *Registrazione* → *Avvia*. Registra sempre tutti i sensori,
   non solo quelli della dashboard. Vedi sotto come è protetta dai crash.
 - **Backup della dashboard**: dashboard e impostazioni sono salvate su file a ogni modifica, con copie di
-  backup automatiche (le ultime 30) ripristinabili dalla scheda *Impostazioni*, più esporta/importa su file.
+  backup automatiche (le ultime 5) ripristinabili dalla scheda *Impostazioni*, più esporta/importa su file.
 - **Aggiornamenti dall'app**: all'avvio l'app controlla se su GitHub c'è una versione nuova e la installa
   con un clic. I pacchetti sono firmati e l'app rifiuta quelli non firmati con la chiave del progetto.
 - **Scheda LLM**: modelli caricati in Ollama, LM Studio o llama.cpp, con memoria occupata in VRAM e RAM,

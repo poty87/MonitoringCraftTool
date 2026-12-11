@@ -44,6 +44,7 @@ function applySettings(obj, save) {
   $("interval").value = String(intervalMs);
   api.invoke("set_interval", { ms: intervalMs });
   if (save) saveSettings();
+  syncAlarms();
   buildNav();
   renderView();
 }
@@ -178,6 +179,7 @@ async function refreshCatalog() {
     idx = new Map(catalog.sensors.map((s, i) => [s.id, i]));
     metaById = new Map(catalog.sensors.map((s) => [s.id, s]));
     hwById = new Map(catalog.hardware.map((h) => [h.id, h]));
+    syncAlarms();   // etichette delle notifiche con i nomi dei sensori
     buildNav();
     renderView();
   } finally {
@@ -197,6 +199,7 @@ async function onSample(s) {
   if (lhmChanged && TABS.find((t) => t.id === activeTab)?.kind) renderView();
   appendSample(s);
   updateView();
+  updateAlarms(s.alarms);
   renderSources(s.sources);
   updateRecBadge(s.log);
 }
@@ -232,8 +235,10 @@ function renderSources(list) {
 }
 
 // ------------------------------------------------------------------ viste
+let netCells = [];          // celle del riepilogo schede di rete: { el, id }
 function renderView() {
   cells = new Map();
+  netCells = [];
   charts = [];
   const tab = TABS.find((t) => t.id === activeTab) ?? TABS[0];
   $("tab-title").textContent = tab.label;
@@ -256,6 +261,7 @@ function updateView() {
     if (c.max) c.max.textContent = fmtS(maxOf(id), unit);
     if (c.mm) c.mm.innerHTML = `min ${esc(fmtS(minOf(id), unit))} · max ${esc(fmtS(maxOf(id), unit))}${statusBadge(meta, v) ? " · " + statusBadge(meta, v) : ""}`;
   }
+  for (const c of netCells) c.el.textContent = fmtS(valueOf(c.id), metaById.get(c.id)?.unit);
   for (const c of charts) drawChart(c.canvas, c.id);
   if (activeTab === "log") updateLogStatus();
   if (activeTab === "cpu") updateProcs();
@@ -309,11 +315,52 @@ function renderKind(kind) {
   const hws = hwOfKind(kind);
   if (!lhmOk && KIND_HELP[kind]) html += lhmHelp();
   if (!hws.length && kind !== "llm") html += `<div class="empty">Nessun sensore disponibile per questa categoria.<br>${KIND_HELP[kind] ?? ""}</div>`;
-  for (const h of hws) html += hwCard(h);
+  if (kind === "network" && hws.length) html += networkView(hws);
+  else for (const h of hws) html += hwCard(h);
   if (kind === "cpu") html += `<div class="card"><div class="card-head"><h2>Processi più attivi</h2><span class="src">aggiornati ogni 2 secondi</span></div><table class="procs" id="procs"></table></div>`;
   view.innerHTML = html;
   bindSensorTables();
   if (kind === "llm") renderLlm();
+}
+
+// ----- rete: in evidenza download/upload delle schede fisiche, le altre raggruppate in fondo
+let netPhysical = null;   // nomi delle schede fisiche secondo Windows (null = non ancora letti)
+const VIRTUAL_NIC = /virtual|vethernet|hyper-v|loopback|miniport|bluetooth|\btap\b|tap-|vpn|wireguard|tailscale|zerotier|vmware|virtualbox|teredo|isatap|npcap|filter|kernel debug|wi-fi direct|pseudo|docker|wsl/i;
+function isPhysicalNic(h) {
+  const n = h.name.toLowerCase();
+  if (netPhysical && netPhysical.length) return netPhysical.some((a) => a.name.toLowerCase() === n || a.description.toLowerCase() === n);
+  return !VIRTUAL_NIC.test(h.name);
+}
+function nicSpeeds(h) {
+  const list = sensorsOf(h.id).filter((s) => s.category === "Throughput");
+  return { down: list.find((s) => /download|ricez|receiv|\bin\b/i.test(s.name)), up: list.find((s) => /upload|invi|sent|\bout\b/i.test(s.name)) };
+}
+function networkView(hws) {
+  if (netPhysical === null) {
+    netPhysical = [];
+    api.invoke("net_adapters").then((list) => { netPhysical = list; if (activeTab === "network") renderView(); }).catch(() => {});
+  }
+  const phys = hws.filter(isPhysicalNic), other = hws.filter((h) => !isPhysicalNic(h));
+  const pinBtn = (s) => s ? `<button class="icon pin ${pins.some((p) => p.id === s.id) ? "on" : ""}" data-pin="${esc(s.id)}" title="Aggiungi/togli dalla dashboard">${pins.some((p) => p.id === s.id) ? "★" : "☆"}</button>` : "";
+  let html = `<section class="card"><div class="card-head"><h2>Velocità delle schede di rete</h2><span class="src">schede fisiche del PC</span></div>
+    <table class="procs nic"><tr><th>Scheda</th><th>↓ Download</th><th></th><th>↑ Upload</th><th></th></tr>`;
+  for (const h of phys) {
+    const { down, up } = nicSpeeds(h);
+    html += `<tr><td>${esc(h.name)}</td><td class="num" data-net="${esc(down?.id ?? "")}">–</td><td>${pinBtn(down)}</td><td class="num" data-net="${esc(up?.id ?? "")}">–</td><td>${pinBtn(up)}</td></tr>`;
+  }
+  if (!phys.length) html += `<tr><td colspan="5">Nessuna scheda fisica trovata.</td></tr>`;
+  html += `</table></section>`;
+  for (const h of phys) html += hwCard(h);
+  if (other.length) {
+    html += `<details class="card others"><summary>Schede virtuali e di sistema <span class="n">${other.length}</span></summary>`;
+    for (const h of other) html += hwCard(h);
+    html += `</details>`;
+  }
+  setTimeout(() => {
+    view.querySelectorAll("[data-net]").forEach((el) => el.dataset.net && netCells.push({ el, id: el.dataset.net }));
+    updateView();
+  }, 0);
+  return html;
 }
 
 function hwCard(h) {
@@ -355,6 +402,14 @@ function bindSensorTables() {
 }
 
 view.addEventListener("click", (e) => {
+  const quick = e.target.closest("button[data-pin]");
+  if (quick) {
+    togglePin(quick.dataset.pin);
+    const y = view.scrollTop;
+    renderView();
+    view.scrollTop = y;
+    return;
+  }
   const pinBtn = e.target.closest("button.pin");
   const chartBtn = e.target.closest("button.chart-btn");
   if (pinBtn || chartBtn) {
@@ -374,7 +429,7 @@ function togglePin(id) {
   const i = pins.findIndex((p) => p.id === id);
   if (i >= 0) pins.splice(i, 1);
   else pins.push({ id, chart: true });
-  store.set("mct-pins", pins);
+  savePins();
   buildNav();
 }
 
@@ -445,6 +500,9 @@ function requestBlock(q) {
 const TILE_COLORS = [
   ["blu", "#4a8fd9"], ["verde", "#3fae6a"], ["viola", "#9b72d6"], ["arancio", "#d0873a"],
   ["giallo", "#c9a227"], ["turchese", "#2fb0ae"], ["rosa", "#d46a9a"], ["rosso", "#d25555"],
+  ["indaco", "#6670d8"], ["ciano", "#36a9d6"], ["lime", "#8fb83a"], ["smeraldo", "#2e9e83"],
+  ["ambra", "#d9a03a"], ["terracotta", "#c46a48"], ["magenta", "#c25bc2"], ["lavanda", "#a08fd8"],
+  ["oliva", "#9a9a45"], ["grigio blu", "#7a8fa8"],
 ];
 const KIND_COLOR = { cpu: "#4a8fd9", gpu: "#3fae6a", memory: "#9b72d6", motherboard: "#d0873a", storage: "#c9a227", network: "#2fb0ae", llm: "#d46a9a" };
 function tileColor(p, hw) {
@@ -460,6 +518,91 @@ function colorMenu(p) {
     <button class="sw none ${cur === "none" ? "on" : ""}" data-c="none" title="Nessun colore">∅</button></div>`;
 }
 let colorOpen = -1;
+let alarmOpen = -1;
+
+// ----- allarmi: le regole stanno nei riquadri della dashboard (pins[i].alarm) e vengono
+// controllate dal programma anche con la finestra nascosta; qui solo modifica e visualizzazione.
+const BELL_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11V7a4 4 0 0 1 8 0v4l1.5 1.5h-11z"/><path d="M6.5 14a1.6 1.6 0 0 0 3 0"/></svg>';
+let alarmStatus = new Map();   // id -> { active, snoozed_until, since }
+let alarmKey = "";
+function savePins() {
+  store.set("mct-pins", pins);
+  syncAlarms();
+}
+/** Unita' in cui si scrive la soglia: le velocita' si inseriscono in MB/s. */
+function alarmUnit(meta) {
+  if (meta?.unit === "B/s") return { unit: "MB/s", f: 1024 * 1024 };
+  return { unit: meta?.unit ?? "", f: 1 };
+}
+function alarmText(p) {
+  const m = metaById.get(p.id), u = alarmUnit(m);
+  return `${(p.alarm.value / u.f).toLocaleString("it-IT", { maximumFractionDigits: 3 })} ${u.unit}`.trim();
+}
+function syncAlarms() {
+  const rules = pins.filter((p) => p.alarm?.on).map((p) => {
+    const m = metaById.get(p.id), h = m && hwById.get(m.hw);
+    return { id: p.id, op: p.alarm.op, value: p.alarm.value, label: m ? `${h ? h.name + " - " : ""}${m.name}` : p.id, value_text: alarmText(p) };
+  });
+  api.invoke("alarms_set", { rules }).catch((e) => console.error("Allarmi:", e));
+}
+function alarmMenu(p) {
+  const m = metaById.get(p.id), u = alarmUnit(m);
+  const cur = valueOf(p.id);
+  const val = p.alarm ? p.alarm.value / u.f : Number.isFinite(cur) ? Math.round((cur / u.f) * 10) / 10 : "";
+  return `<div class="amenu"><div class="amenu-t">Allarme quando il valore è</div>
+    <div class="amenu-row"><select class="a-op"><option value=">" ${p.alarm?.op !== "<" ? "selected" : ""}>sopra o uguale a</option><option value="<" ${p.alarm?.op === "<" ? "selected" : ""}>sotto o uguale a</option></select>
+    <input class="a-val" type="number" step="any" value="${esc(val)}"><span class="u">${esc(u.unit)}</span></div>
+    <div class="amenu-row"><button class="primary a-save">${p.alarm ? "Salva" : "Attiva"}</button>${p.alarm ? '<button class="a-off">Rimuovi</button>' : ""}<button class="a-close">Annulla</button></div></div>`;
+}
+function updateAlarms(list) {
+  alarmStatus = new Map((list ?? []).map((a) => [a.id, a]));
+  document.querySelectorAll(".tile[data-id]").forEach((t) => {
+    const a = alarmStatus.get(t.dataset.id);
+    t.classList.toggle("alarming", !!a?.active && !a.snoozed_until);
+    t.classList.toggle("snoozed", !!a?.active && !!a.snoozed_until);
+  });
+  const active = [...alarmStatus.values()].filter((a) => a.active);
+  const bar = $("alarm-bar");
+  const key = JSON.stringify(active.map((a) => [a.id, a.snoozed_until]));
+  if (key !== alarmKey) {
+    alarmKey = key;
+    bar.hidden = !active.length;
+    const hm = (ms) => new Date(ms).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+    bar.innerHTML = active.map((a) => {
+      const p = pins.find((q) => q.id === a.id), m = metaById.get(a.id), h = m && hwById.get(m.hw);
+      const thr = p?.alarm ? `${p.alarm.op === "<" ? "≤" : "≥"} ${alarmText(p)}` : "";
+      return `<div class="al ${a.snoozed_until ? "snz" : ""}"><span class="ic">⚠</span>
+        <span class="tx"><b>${esc(m?.name ?? a.id)}</b> <span class="hw">${esc(h?.name ?? "")}</span> · <span class="v" data-al="${esc(a.id)}"></span> (soglia ${esc(thr)})</span>
+        ${a.snoozed_until ? `<span class="st">posticipato fino alle ${hm(a.snoozed_until)}</span>` : `<button data-snooze="${esc(a.id)}" data-min="15">Posticipa 15 min</button><button data-snooze="${esc(a.id)}" data-min="60">1 ora</button>`}</div>`;
+    }).join("") + (active.filter((a) => !a.snoozed_until).length > 1 ? `<div class="al all"><button data-snooze="" data-min="15">Posticipa tutti (15 min)</button></div>` : "");
+  }
+  bar.querySelectorAll("[data-al]").forEach((el) => (el.textContent = fmtS(valueOf(el.dataset.al), metaById.get(el.dataset.al)?.unit)));
+}
+$("alarm-bar").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-snooze]");
+  if (!b) return;
+  await api.invoke("alarm_snooze", { id: b.dataset.snooze || null, minutes: Number(b.dataset.min) });
+});
+// segnale acustico nell'app finche' c'e' un allarme non posticipato (oltre alla notifica di Windows)
+let audioCtx = null;
+document.addEventListener("pointerdown", () => { audioCtx ??= new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume?.(); }, { capture: true });
+setInterval(() => {
+  const ringing = [...alarmStatus.values()].some((a) => a.active && !a.snoozed_until);
+  if (!ringing || document.visibilityState !== "visible") return;
+  try {
+    audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+    for (const [dt, f] of [[0, 880], [0.3, 660]]) {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, audioCtx.currentTime + dt);
+      g.gain.exponentialRampToValueAtTime(0.25, audioCtx.currentTime + dt + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dt + 0.25);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(audioCtx.currentTime + dt);
+      o.stop(audioCtx.currentTime + dt + 0.3);
+    }
+  } catch { /* audio non disponibile */ }
+}, 3000);
 function renderDashboard() {
   const ranges = [[60, "1 min"], [300, "5 min"], [900, "15 min"], [3600, "1 ora"]];
   let html = `<div class="toolbar">Grafici: <span class="seg" id="ranges">${ranges.map(([s, l]) => `<button data-r="${s}" class="${s === dashRange ? "on" : ""}">${l}</button>`).join("")}</span>
@@ -473,11 +616,11 @@ function renderDashboard() {
     html += `<div class="tiles" id="tiles">` + pins.map((p, i) => {
       const m = metaById.get(p.id), h = m && hwById.get(m.hw);
       const col = tileColor(p, h);
-      return `<div class="tile${p.chart ? " wide" : ""}${col ? " tinted" : ""}" draggable="true" data-i="${i}" data-id="${esc(p.id)}"${col ? ` style="--tint:${col}"` : ""}>
+      return `<div class="tile${p.chart ? " wide" : ""}${col ? " tinted" : ""}${colorOpen === i || alarmOpen === i ? " menu-open" : ""}${alarmStatus.get(p.id)?.active ? (alarmStatus.get(p.id).snoozed_until ? " snoozed" : " alarming") : ""}" data-i="${i}" data-id="${esc(p.id)}"${col ? ` style="--tint:${col}"` : ""}>
         <div class="th"><div class="names"><div class="name" title="${esc(m?.name ?? p.id)}">${esc(m?.name ?? "Sensore non disponibile")}</div>
           <div class="hwname">${esc(h ? `${h.name} · ${CAT_LABEL.get(m.category) ?? m.category}` : "non rilevato in questo momento")}</div></div>
-          <div class="acts"><button class="icon t-color" title="Colore del riquadro"><span class="dot"></span></button><button class="icon t-chart ${p.chart ? "on" : ""}" title="Grafico sì/no">${CHART_SVG}</button><button class="icon t-del" title="Togli dalla dashboard">✕</button></div></div>
-        ${colorOpen === i ? colorMenu(p) : ""}
+          <div class="acts"><button class="icon t-alarm ${p.alarm?.on ? "on" : ""}" title="${p.alarm?.on ? `Allarme ${p.alarm.op === "<" ? "≤" : "≥"} ${esc(alarmText(p))}` : "Imposta un allarme"}">${BELL_SVG}</button><button class="icon t-color" title="Colore del riquadro"><span class="dot"></span></button><button class="icon t-chart ${p.chart ? "on" : ""}" title="Grafico sì/no">${CHART_SVG}</button><button class="icon t-del" title="Togli dalla dashboard">✕</button></div></div>
+        ${colorOpen === i ? colorMenu(p) : ""}${alarmOpen === i ? alarmMenu(p) : ""}
         <div class="big"></div><div class="mm"></div>
         ${p.chart ? `<div class="chart"><canvas></canvas></div>` : ""}</div>`;
     }).join("") + `</div>`;
@@ -508,7 +651,20 @@ function bindTiles() {
     if (!tile) return;
     const i = Number(tile.dataset.i);
     const sw = e.target.closest(".sw");
-    if (e.target.closest(".t-color")) { colorOpen = colorOpen === i ? -1 : i; renderView(); return; }
+    if (e.target.closest(".t-color")) { colorOpen = colorOpen === i ? -1 : i; alarmOpen = -1; renderView(); return; }
+    if (e.target.closest(".t-alarm")) { alarmOpen = alarmOpen === i ? -1 : i; colorOpen = -1; renderView(); return; }
+    if (e.target.closest(".a-close")) { alarmOpen = -1; renderView(); return; }
+    if (e.target.closest(".a-off")) { delete pins[i].alarm; alarmOpen = -1; savePins(); renderView(); return; }
+    if (e.target.closest(".a-save")) {
+      const u = alarmUnit(metaById.get(pins[i].id));
+      const v = Number(String(tile.querySelector(".a-val").value).replace(",", "."));
+      if (!Number.isFinite(v)) { tile.querySelector(".a-val").focus(); return; }
+      pins[i].alarm = { op: tile.querySelector(".a-op").value, value: v * u.f, on: true };
+      alarmOpen = -1;
+      savePins();
+      renderView();
+      return;
+    }
     if (sw) {
       if (sw.dataset.c === "auto") delete pins[i].color; else pins[i].color = sw.dataset.c;
       colorOpen = -1;
@@ -516,28 +672,50 @@ function bindTiles() {
     else if (e.target.closest(".t-del")) { pins.splice(i, 1); colorOpen = -1; }
     else if (e.target.closest(".t-chart")) { pins[i].chart = !pins[i].chart; }
     else return;
-    store.set("mct-pins", pins);
+    savePins();
     buildNav();
     renderView();
   });
-  let from = null;
-  tiles.addEventListener("dragstart", (e) => { const t = e.target.closest(".tile"); from = Number(t.dataset.i); t.classList.add("dragging"); });
-  tiles.addEventListener("dragend", (e) => { e.target.closest(".tile")?.classList.remove("dragging"); });
-  tiles.addEventListener("dragover", (e) => {
-    e.preventDefault();
+  // Riordino col mouse (eventi pointer, non il drag&drop HTML che dentro la finestra di
+  // Windows viene intercettato): si afferra l'intestazione del riquadro e lo si rilascia su un altro.
+  let drag = null;
+  tiles.addEventListener("pointerdown", (e) => {
+    const head = e.target.closest(".th");
+    if (!head || e.button !== 0 || e.target.closest("button")) return;
+    const t = head.closest(".tile");
+    drag = { from: Number(t.dataset.i), tile: t, x: e.clientX, y: e.clientY, active: false };
+    head.setPointerCapture(e.pointerId);
+  });
+  tiles.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    if (!drag.active) {
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
+      drag.active = true;
+      drag.tile.classList.add("dragging");
+      document.body.classList.add("dragging-tile");
+    }
     tiles.querySelectorAll(".over").forEach((x) => x.classList.remove("over"));
-    e.target.closest(".tile")?.classList.add("over");
+    const over = document.elementFromPoint(e.clientX, e.clientY)?.closest(".tile");
+    if (over && over !== drag.tile) over.classList.add("over");
   });
-  tiles.addEventListener("drop", (e) => {
-    e.preventDefault();
-    const t = e.target.closest(".tile");
-    if (!t || from == null) return;
-    const to = Number(t.dataset.i);
-    const [p] = pins.splice(from, 1);
+  const endDrag = (e, cancel) => {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    document.body.classList.remove("dragging-tile");
+    d.tile.classList.remove("dragging");
+    tiles.querySelectorAll(".over").forEach((x) => x.classList.remove("over"));
+    if (!d.active || cancel) return;
+    const over = document.elementFromPoint(e.clientX, e.clientY)?.closest(".tile");
+    if (!over || over === d.tile) return;
+    const to = Number(over.dataset.i);
+    const [p] = pins.splice(d.from, 1);
     pins.splice(to, 0, p);
-    store.set("mct-pins", pins);
+    savePins();
     renderView();
-  });
+  };
+  tiles.addEventListener("pointerup", (e) => endDrag(e, false));
+  tiles.addEventListener("pointercancel", (e) => endDrag(e, true));
 }
 
 /** Sceglie alcuni sensori utili da mettere subito in dashboard. */
@@ -561,7 +739,7 @@ function suggestPins() {
     find("network", "Throughput", /download/i),
   ].filter(Boolean);
   pins = [...new Set(ids)].map((id) => ({ id, chart: true }));
-  store.set("mct-pins", pins);
+  savePins();
   buildNav();
   renderView();
 }
@@ -721,7 +899,7 @@ function renderSettings() {
     <section class="card"><div class="card-head"><h2>Aggiornamenti</h2></div><div id="upd-box"></div></section>
     <section class="card"><div class="card-head"><h2>Backup della dashboard</h2></div>
       <p class="help">Dashboard, sensori scelti, impostazioni della registrazione e tema vengono salvati su file a ogni modifica.
-        Ogni 10 minuti, se qualcosa è cambiato, l'app tiene anche una copia di backup (le ultime 30).
+        Ogni 10 minuti, se qualcosa è cambiato, l'app tiene anche una copia di backup (le ultime 5).
         Puoi ripristinarne una, oppure esportare la configurazione su file e importarla su un altro PC.</p>
       <div class="row-btns" style="margin-bottom:12px">
         <button id="bk-now">Crea un backup adesso</button>

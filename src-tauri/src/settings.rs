@@ -3,13 +3,13 @@
 //!
 //! - settings.json nella cartella dati dell'app, scritto in modo atomico (file temporaneo + rinomina)
 //! - prima di sovrascriverlo, se e' cambiato e l'ultimo backup ha piu' di 10 minuti,
-//!   ne viene salvata una copia in backups/ (ne restano le 30 piu' recenti)
+//!   ne viene salvata una copia in backups/ (ne restano le 5 piu' recenti)
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-const KEEP: usize = 30;
+const KEEP: usize = 5;
 const BACKUP_EVERY: Duration = Duration::from_secs(600);
 
 #[derive(Serialize)]

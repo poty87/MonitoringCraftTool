@@ -146,12 +146,14 @@ table.sensors tr.chartrow td { padding: 4px 8px 10px; border-top: 0; }
 :root[data-theme="light"] .tile.tinted { background: color-mix(in srgb, var(--tint) 10%, var(--surface-1)); }
 .tile .t-color .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--tint, transparent); border: 1.5px solid var(--text-secondary); }
 .tile { position: relative; }
-.tile .cmenu { position: absolute; top: 38px; left: 10px; right: 10px; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.tile.menu-open { overflow: visible; z-index: 5; }
+.tile .cmenu { position: absolute; top: 38px; left: 10px; width: 214px; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
 .tile .cmenu .sw { width: 20px; height: 20px; padding: 0; border-radius: 50%; background: var(--sw); border: 2px solid transparent; font-size: 11px; line-height: 16px; color: var(--text-secondary); }
 .tile .cmenu .sw.auto, .tile .cmenu .sw.none { background: var(--surface-2, transparent); border-color: var(--border); }
 .tile .cmenu .sw.on { border-color: var(--text-primary, #fff); }
 .tile.over { outline: 2px dashed var(--accent); outline-offset: 2px; }
-.tile .th { display: flex; align-items: flex-start; gap: 6px; cursor: grab; }
+.tile .th { display: flex; align-items: flex-start; gap: 6px; cursor: grab; touch-action: none; user-select: none; }
+body.dragging-tile, body.dragging-tile * { cursor: grabbing !important; user-select: none; }
 .tile .names { flex: 1; min-width: 0; }
 .tile .name { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile .hwname { font-size: 11px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -220,3 +222,26 @@ button[disabled] { opacity: .5; cursor: default; }
 .tile:not(.wide) .acts { position: absolute; top: 8px; right: 8px; opacity: 0; background: var(--surface-2); border-radius: 6px; }
 .tile:not(.wide):hover .acts, .tile:not(.wide):focus-within .acts { opacity: 1; }
 .chk { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 4px; }
+table.nic td.num { font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 600; }
+details.others > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+details.others > summary .n { color: var(--text-secondary); font-weight: 400; margin-left: 6px; }
+details.others[open] > summary { margin-bottom: 10px; }
+/* ----- allarmi */
+.tile .t-alarm.on { color: var(--warning, #e0a030); opacity: 1; }
+.tile.alarming { border-color: #e05555; box-shadow: 0 0 0 2px rgba(224, 85, 85, .55); animation: alarm-pulse 1.2s ease-in-out infinite; }
+.tile.snoozed { border-color: #c98f2e; box-shadow: 0 0 0 1px rgba(201, 143, 46, .5); }
+@keyframes alarm-pulse { 50% { box-shadow: 0 0 0 5px rgba(224, 85, 85, .25); } }
+.tile .amenu { position: absolute; top: 38px; left: 10px; z-index: 3; width: 250px; padding: 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.35); font-size: 12px; }
+.tile .amenu-t { color: var(--text-secondary); margin-bottom: 6px; }
+.tile .amenu-row { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.tile .amenu-row:last-child { margin-bottom: 0; }
+.tile .amenu .a-val { width: 80px; }
+.tile .amenu .u { color: var(--text-secondary); }
+.alarm-bar { display: flex; flex-direction: column; gap: 6px; padding: 8px 16px; background: color-mix(in srgb, #e05555 18%, var(--surface-1)); border-bottom: 1px solid #e05555; }
+.alarm-bar[hidden] { display: none; }
+.alarm-bar .al { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.alarm-bar .al.snz { opacity: .75; }
+.alarm-bar .al .ic { color: #ff7b7b; font-size: 16px; }
+.alarm-bar .al .tx { flex: 1; min-width: 0; }
+.alarm-bar .al .hw { color: var(--text-secondary); }
+.alarm-bar .al .st { color: var(--text-secondary); font-size: 12px; }
