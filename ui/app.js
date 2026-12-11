@@ -970,6 +970,7 @@ function showRegTab() {
   view.querySelectorAll(".reg-tabs [data-reg]").forEach((b) => b.classList.toggle("on", b.dataset.reg === regTab));
   view.querySelectorAll("[data-reg-group]").forEach((el) => el.classList.toggle("reg-off", el.dataset.regGroup !== regTab));
   if (regTab === "oc") drawVf();
+  if (regTab === "ia" && modeState) refreshIaModels(false);
   if (regTab === "ia" && !mcLoaded && window.mcLoad && sysCaps?.supermemory !== false) window.mcLoad();
 }
 
@@ -1097,6 +1098,7 @@ function renderProfiles() {
     catch (e) { say("mode-msg", String(e), false); }
     modeBusy = null;
     await loadProfiles();
+    await refreshIaModels(false);
   }));
   $("gpu-btn").addEventListener("click", async () => {
     if (modeBusy) return;
@@ -1556,7 +1558,9 @@ function updateProfiles(fillInputs) {
   const busy = modeBusy ?? modeState?.running;
   view.querySelectorAll("[data-mode]").forEach((b) => {
     const m = b.dataset.mode;
-    b.classList.toggle("on", modeState?.attiva === m);
+    // Lo stato segue la realtà: IA se un modello è caricato, gioco solo se l'hai avviata e non c'è un modello.
+    const eff = iaLoaded.length ? "ia" : modeState?.attiva === "gioco" ? "gioco" : "";
+    b.classList.toggle("on", eff === m);
     b.classList.toggle("busy", busy === m);
     b.disabled = !!busy;
   });
@@ -1622,6 +1626,7 @@ async function refreshIaModels(loud) {
     if (loud && m) { m.className = "prof-msg bad"; m.textContent = String(e); }
   }
   renderIaPick();
+  updateProfiles(false);
 }
 const ENGINE = { studio: "Unsloth Studio", ollama: "Ollama", lmstudio: "LM Studio" };
 const eng = (m) => m || "studio";

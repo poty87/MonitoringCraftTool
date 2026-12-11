@@ -361,7 +361,6 @@ struct ModelsOut {
     loaded: Vec<String>,
 }
 
-/// Rilegge da Unsloth Studio i modelli installati e quelli caricati.
 // ----- dimentica chat (Supermemory)
 
 #[tauri::command]
@@ -379,6 +378,7 @@ async fn supermemory_start() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(profiles::start_supermemory).await.map_err(|e| e.to_string())?
 }
 
+/// Rilegge dai programmi accesi i modelli installati e quelli caricati.
 #[tauri::command]
 async fn modes_models(app: tauri::AppHandle) -> Result<ModelsOut, String> {
     let (_, loaded) = tauri::async_runtime::spawn_blocking(profiles::refresh_models).await.map_err(|e| e.to_string())??;
