@@ -201,6 +201,25 @@ fn backup_now(state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.settings.backup_now()
 }
 
+/// Ripristina profili GPU, ventole e impostazioni delle modalita' contenuti in un backup
+/// e li rende subito attivi nell'app (il profilo GPU si riapplica dalla sua scheda).
+#[tauri::command]
+fn backup_restore_files(json: String, state: tauri::State<'_, AppState>, app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let done = state.settings.restore_files(&json)?;
+    if done.iter().any(|f| f == "ventole.json") {
+        let c = fans_load();
+        state.engine.lock().map_err(|e| e.to_string())?.fans.set_config(c.clone());
+        let _ = app.emit("fans", &c);
+    }
+    if done.iter().any(|f| f == "gpu-profili.json") {
+        let _ = app.emit("gpu-profiles", gpuprof::load());
+    }
+    if !done.is_empty() {
+        refresh_tray_menu(&app);
+    }
+    Ok(done)
+}
+
 #[tauri::command]
 fn settings_export(json: String, state: tauri::State<'_, AppState>) -> Result<String, String> {
     state.settings.export(&json)
@@ -342,7 +361,24 @@ struct ModelsOut {
     loaded: Vec<String>,
 }
 
-/// Rilegge da Unsloth Studio i modelli installati e quelli caricati.
+// ----- dimentica chat (Supermemory)
+
+#[tauri::command]
+async fn memchat_list() -> Result<Vec<mct_core::memchat::Chat>, String> {
+    tauri::async_runtime::spawn_blocking(mct_core::memchat::list).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn memchat_forget(ids: Vec<String>) -> Result<mct_core::memchat::Esito, String> {
+    tauri::async_runtime::spawn_blocking(move || mct_core::memchat::forget(&ids)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn supermemory_start() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(profiles::start_supermemory).await.map_err(|e| e.to_string())?
+}
+
+/// Rilegge dai programmi accesi i modelli installati e quelli caricati.
 #[tauri::command]
 async fn modes_models(app: tauri::AppHandle) -> Result<ModelsOut, String> {
     let (_, loaded) = tauri::async_runtime::spawn_blocking(profiles::refresh_models).await.map_err(|e| e.to_string())??;
@@ -637,7 +673,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     let gioco = MenuItem::with_id(app, "mode-gioco", "Modalità gioco", true, None::<&str>)?;
     let mcfg = profiles::modes();
     let ia_label = if mcfg.ia_modello.is_empty() {
-        "Modalità IA (scegli il modello nella scheda Profili)".to_string()
+        "Modalità IA (scegli il modello in Regolazioni > IA locale)".to_string()
     } else if mcfg.ia_preset.is_empty() {
         format!("Modalità IA ({})", mcfg.ia_name())
     } else {
@@ -810,6 +846,8 @@ fn main() {
         })
         .setup(|app| {
             let from_autostart = std::env::args().any(|a| a == "--autostart");
+            // Le modalita' gioco/IA non ripartono mai da sole: le avvia l'utente.
+            profiles::clear_active_mode();
             create_tray(app.handle())?;
             // Come faceva Afterburner: all'avvio si riapplica l'ultimo profilo GPU
             // (la curva si perde a ogni riavvio di Windows o del driver).
@@ -858,6 +896,11 @@ fn main() {
                     .unwrap_or_else(|_| std::env::temp_dir())
                     .join("MonitoringCraftTool")
                     .join("Backup"),
+                extra: vec![
+                    ("gpu-profili.json", gpuprof::config_file()),
+                    ("ventole.json", fans_file()),
+                    ("profili.json", profiles::config_file()),
+                ],
             };
             let log_dir_thread = log_dir.clone();
             let info_thread = info.clone();
@@ -1013,6 +1056,10 @@ fn main() {
             backups_list,
             backup_read,
             backup_now,
+            backup_restore_files,
+            memchat_list,
+            memchat_forget,
+            supermemory_start,
             settings_export,
             update::check_update,
             update::install_update,

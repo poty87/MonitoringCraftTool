@@ -1,9 +1,14 @@
 # Test e compilazione su Windows per ogni pull request.
+# Produce anche l'installer di prova (scaricabile dalla pagina della run, sezione
+# "Artifacts"), senza pubblicare una release: la release parte solo con l'unione su main.
 name: CI
 
 on:
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   test:
@@ -13,4 +18,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p mct-core
-      - run: cargo build -p monitoring-craft-tool
+      - name: Installer di prova
+        uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: src-tauri
+          args: --bundles nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-di-prova
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+      # Copia anche in una release in bozza "prova" (invisibile al pubblico e all'aggiornamento
+      # automatico): da li' l'installer si scarica senza zip e senza blocchi del browser.
+      - name: Installer di prova nella bozza "prova"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          f=$(ls target/release/bundle/nsis/*-setup.exe | head -1)
+          cp "$f" MonitoringCraftTool-prova-setup.exe
+          gh release upload prova MonitoringCraftTool-prova-setup.exe --clobber --repo "$GITHUB_REPOSITORY" \
+            || gh release create prova MonitoringCraftTool-prova-setup.exe --draft --title "Installer di prova (non pubblicato)" \
+                 --notes "Build di sviluppo dalla PR aperta. Non e' una release." --repo "$GITHUB_REPOSITORY"

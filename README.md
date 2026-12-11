@@ -79,7 +79,7 @@ Requisiti: [Rust](https://rustup.rs), Microsoft C++ Build Tools ("Sviluppo di ap
 - Accanto al CSV c'è `MCT_data_ora_info.txt`: PC, hardware rilevato e descrizione di ogni colonna.
   Per far analizzare un problema a Claude basta allegare i due file.
 
-## Profili d'uso
+## Regolazioni
 
 La scheda si adatta al PC dove è installata: le funzioni che lì non possono funzionare restano visibili ma spente,
 con il motivo (le funzioni della GPU servono una scheda NVIDIA; le modalità almeno un programma per modelli locali:
@@ -89,7 +89,7 @@ I **profili della GPU** si creano e modificano nell'app (Nuovo profilo / Modific
 cui raggiungerla (curva piatta oltre quella tensione, come l'undervolt di Afterburner), scostamento delle memorie e
 limite di potenza. Si possono anche importare da Afterburner, che poi non serve più.
 
-La scheda **Profili** (e il menu dell'icona nella barra di sistema) ha tre bottoni:
+La pagina **Regolazioni** ha tre schede: **Overclock GPU** (profili, curva, frequenze fisse), **Raffreddamento** (ventole) e **IA locale** (modalità gioco e IA). Le stesse funzioni sono anche nel menu dell'icona nella barra di sistema:
 
 - **Modalità IA**: accende, se sono spenti, il server di Unsloth Studio senza finestra
   (`%USERPROFILE%\.unsloth\studio\...\unsloth.exe studio --api-only`) e Supermemory, poi carica il modello scelto
@@ -110,7 +110,7 @@ Il blocco richiede l'amministratore: l'installer registra delle attività pianif
 
 ### Ventole
 
-Nella scheda Profili si creano profili di ventole (es. Silenzioso, Gaming): per ogni ventola che LibreHardwareMonitor sa
+In Regolazioni > Raffreddamento si creano profili di ventole (es. Silenzioso, Gaming): per ogni ventola che LibreHardwareMonitor sa
 comandare (scheda madre e GPU) si sceglie la temperatura che la guida e i punti della curva. I profili si attivano con un
 bottone o dal menu della tray; chiudendo l'app le ventole tornano al BIOS. Va disattivato il controllo ventole di Armoury Crate.
 

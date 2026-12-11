@@ -202,7 +202,7 @@ impl ModeConfig {
     }
 }
 
-fn config_file() -> PathBuf {
+pub fn config_file() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("MonitoringCraftTool").join("profili.json")
 }
@@ -306,7 +306,7 @@ fn unload_engine(engine: &str) -> Result<Vec<String>, String> {
     }
 }
 
-/// Programmi e componenti presenti su questo PC: decidono cosa mostrare nella scheda Profili.
+/// Programmi e componenti presenti su questo PC: decidono cosa mostrare nella pagina Regolazioni.
 #[derive(Serialize, Clone, Default)]
 pub struct Caps {
     pub windows: bool,
@@ -395,6 +395,16 @@ pub fn import_presets(path: Option<String>) -> Result<ModeConfig, String> {
     }
     save_modes(&c)?;
     Ok(c)
+}
+
+/// All'avvio dell'app nessuna modalita' e' attiva: la modalita' gioco o IA la avvia sempre
+/// l'utente, quindi si toglie quella rimasta segnata dalla sessione precedente.
+pub fn clear_active_mode() {
+    let mut c = modes();
+    if !c.attiva.is_empty() {
+        c.attiva.clear();
+        let _ = save_modes(&c);
+    }
 }
 
 pub fn set_gpu_auto(enabled: bool) -> Result<ModeConfig, String> {
@@ -533,7 +543,7 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
     let mut avvisi: Vec<String> = Vec::new();
     let cfg = modes();
     if cfg.ia_modello.is_empty() {
-        return Err("Scegli prima il modello della modalità IA nella scheda Profili.".into());
+        return Err("Scegli prima il modello della modalità IA in Regolazioni > IA locale.".into());
     }
     let engine = motore(&cfg.ia_motore).to_string();
     let label = motore_label(&engine);
@@ -583,7 +593,7 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
         let _ = save_modes(&c);
     }
     let Some(model) = models.iter().find(|m| m.path == cfg.ia_modello || m.matches(&cfg.ia_modello)).cloned() else {
-        return Err(format!("Il modello {} non e' piu' installato in {label}: scegline un altro nella scheda Profili.", cfg.ia_name()));
+        return Err(format!("Il modello {} non e' piu' installato in {label}: scegline un altro in Regolazioni > IA locale.", cfg.ia_name()));
     };
     // 3) gia' caricato, oppure altri modelli da togliere prima
     let loaded = all_loaded();
@@ -787,7 +797,7 @@ fn start_ai_servers(p: &dyn Fn(&str)) -> Result<(), String> {
 }
 
 /// Avvia Supermemory con il suo script di avvio (%USERPROFILE%\.supermemory\avvia.ps1), se c'e'.
-fn start_supermemory() -> Result<(), String> {
+pub fn start_supermemory() -> Result<(), String> {
     let script = user_home().join(".supermemory").join("avvia.ps1");
     if !script.is_file() {
         return Ok(());

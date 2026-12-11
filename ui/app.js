@@ -93,7 +93,7 @@ const TABS = [
   { id: "llm", label: "LLM", kind: "llm" },
   { id: "other", label: "Altro", kind: "other", hideEmpty: true },
   { sep: true },
-  { id: "profiles", label: "Profili" },
+  { id: "profiles", label: "Regolazioni" },
   { id: "log", label: "Registrazione" },
   { id: "settings", label: "Impostazioni" },
 ];
@@ -901,10 +901,12 @@ function renderSettings() {
       <div class="err" id="as-msg"></div>
     </section>
     <section class="card"><div class="card-head"><h2>Aggiornamenti</h2></div><div id="upd-box"></div></section>
-    <section class="card"><div class="card-head"><h2>Backup della dashboard</h2></div>
-      <p class="help">Dashboard, sensori scelti, impostazioni della registrazione e tema vengono salvati su file a ogni modifica.
-        Ogni 10 minuti, se qualcosa è cambiato, l'app tiene anche una copia di backup (le ultime 5).
-        Puoi ripristinarne una, oppure esportare la configurazione su file e importarla su un altro PC.</p>
+    <section class="card"><div class="card-head"><h2>Backup delle impostazioni</h2></div>
+      <p class="help">Ogni backup contiene tutto: dashboard con sensori, colori e allarmi, registrazione, tema, profili della GPU,
+        profili delle ventole, modalità gioco/IA con il modello scelto. Ogni 10 minuti, se qualcosa è cambiato, l'app tiene
+        una copia (le ultime 5). Puoi ripristinarne una, oppure esportare tutto su file e importarlo su un altro PC.
+        Dopo un ripristino il profilo GPU attivo si riapplica con un clic sul suo bottone in Regolazioni.
+        L'avvio con Windows resta com'è sul PC.</p>
       <div class="row-btns" style="margin-bottom:12px">
         <button id="bk-now">Crea un backup adesso</button>
         <button id="bk-export">Esporta su file</button>
@@ -935,14 +937,41 @@ function renderSettings() {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      const obj = JSON.parse(await f.text());
+      const text = await f.text(), obj = JSON.parse(text);
       if (!SETTINGS_KEYS.some((k) => k in obj)) throw new Error("Il file non contiene una configurazione di MonitoringCraftTool");
       await api.invoke("backup_now");
+      const files = await restoreFiles(text);
       applySettings(obj, true);
       setTab("settings");
-      msg(`Importato: ${(obj["mct-pins"] ?? []).length} sensori in dashboard.`, true);
+      msg(`Importato: ${(obj["mct-pins"] ?? []).length} sensori in dashboard${files}.`, true);
     } catch (err) { msg(String(err.message ?? err)); }
   });
+}
+
+// ------------------------------------------------------------------ regolazioni (overclock, raffreddamento, IA locale)
+const REG_TABS = [
+  { id: "oc", label: "Overclock GPU", sections: ["sec-gp", "sec-vf", "sec-gpu"] },
+  { id: "cool", label: "Raffreddamento", sections: ["sec-fans"] },
+  { id: "ia", label: "IA locale", sections: ["sec-modes", "sec-forget"] },
+];
+let regTab = localStorage.getItem("mct-reg-tab") || "oc";
+// Divide la pagina in schede: ogni scheda mostra solo le sue sezioni, nell'ordine indicato.
+function buildRegTabs() {
+  const bar = document.createElement("div");
+  bar.className = "reg-tabs";
+  bar.innerHTML = REG_TABS.map((t) => `<button data-reg="${t.id}">${t.label}</button>`).join("");
+  view.prepend(bar);
+  for (const t of REG_TABS) for (const id of t.sections) { const el = $(id); if (el) { el.dataset.regGroup = t.id; view.appendChild(el); } }
+  bar.querySelectorAll("[data-reg]").forEach((b) => b.addEventListener("click", () => { regTab = b.dataset.reg; localStorage.setItem("mct-reg-tab", regTab); showRegTab(); }));
+  if (!REG_TABS.some((t) => t.id === regTab)) regTab = "oc";
+  showRegTab();
+}
+function showRegTab() {
+  view.querySelectorAll(".reg-tabs [data-reg]").forEach((b) => b.classList.toggle("on", b.dataset.reg === regTab));
+  view.querySelectorAll("[data-reg-group]").forEach((el) => el.classList.toggle("reg-off", el.dataset.regGroup !== regTab));
+  if (regTab === "oc") drawVf();
+  if (regTab === "ia" && modeState) refreshIaModels(false);
+  if (regTab === "ia" && !mcLoaded && window.mcLoad && sysCaps?.supermemory !== false) window.mcLoad();
 }
 
 // ------------------------------------------------------------------ profili d'uso
@@ -973,6 +1002,15 @@ function renderProfiles() {
         La modalità gioco aspetta che Supermemory finisca di salvare, scarica i modelli da tutti i programmi (chiede se non è quello della modalità IA),
         chiude Supermemory e il server di Studio senza finestra (non l'app di Studio, se è aperta) e riporta la GPU in automatico.</p>
     </section>
+    <section class="card" id="sec-forget"><div class="card-head"><h2>Dimentica chat</h2></div>
+      <p class="help">Le chat di Hermes e di Claude salvate in Supermemory, dalla più recente. Scegli quelle da far dimenticare:
+        vengono cancellate insieme ai ricordi che Supermemory ne aveva estratto. Clicca una riga per leggerne il testo.</p>
+      <div class="row-btns"><button id="mc-load">Carica le chat</button><button id="mc-start" hidden>Avvia Supermemory</button>
+        <button id="mc-forget" disabled>Dimentica le chat selezionate</button></div>
+      <div class="prof-msg" id="mc-msg"></div>
+      <div class="mc-list"><table class="procs" id="mc-table"></table></div>
+      <pre class="mc-preview" id="mc-preview" hidden></pre>
+    </section>
     <section class="card" id="sec-gpu"><div class="card-head"><h2>GPU a frequenze fisse</h2></div>
       <div class="gpu-lock">
         <button class="mode-btn" id="gpu-btn"><b>GPU a frequenze fisse</b><span id="gpu-sub"></span></button>
@@ -994,7 +1032,7 @@ function renderProfiles() {
         Scrivi un valore solo se vuoi una frequenza più bassa di quella del profilo.</p>
       <div class="prof-msg" id="gpu-msg"></div>
     </section>
-    <section class="card"><div class="card-head"><h2>Ventole</h2></div>
+    <section class="card" id="sec-fans"><div class="card-head"><h2>Ventole</h2></div>
       <div class="fan-btns" id="fan-btns"></div>
       <div class="prof-msg bad" id="fan-err"></div>
       <div class="fan-edit-head">
@@ -1023,14 +1061,20 @@ function renderProfiles() {
           <label>Nome <input type="text" id="gp-name" maxlength="40"></label>
           <label>Frequenza massima <input type="number" id="gp-mhz" min="600" max="2400" step="15"> MHz</label>
           <label>raggiunta a <select id="gp-mv"></select></label>
-          <label>Sotto quella tensione <input type="number" id="gp-low" min="-1000" max="600" step="15" placeholder="auto"> MHz</label>
           <label>Memorie <input type="number" id="gp-mem" min="-1000" max="1500" step="50"> MHz</label>
           <label>Limite di potenza <input type="number" id="gp-pl" min="40" max="115" step="1"> %</label>
         </div>
+        <details class="gp-adv"><summary>Avanzate</summary>
+          <div class="gp-grid">
+            <label>Core Clock sotto il punto <input type="number" id="gp-low" min="-1000" max="600" step="15" placeholder="auto"> MHz</label>
+          </div>
+          <p class="help">È lo slider <i>Core Clock</i> di Afterburner: di quanto si sposta la curva sotto la tensione scelta, prima di alzare il punto.
+            −300 (predefinito, come nei tuoi profili) tiene basse le frequenze a tensioni basse: è l'undervolt classico.
+            Vuoto (<i>auto</i>) sposta tutta la curva di quanto serve per arrivare al massimo, quindi anche sotto il punto la GPU va più veloce.</p>
+        </details>
         <p class="help">Come l'undervolt di Afterburner: alla tensione scelta la GPU raggiunge la frequenza massima e da lì in su la curva resta piatta,
-          quindi non supera mai quella tensione. Sotto quella tensione la curva è quella di fabbrica spostata: con <i>auto</i> di quanto serve
-          per arrivare al massimo, oppure del valore che scrivi (i tuoi profili di Afterburner usano −300).
-          La curva nuova compare in verde nel grafico qui sotto. Le memorie sono uno scostamento come in Afterburner (+600 = +600 MHz).</p>
+          quindi non supera mai quella tensione. Sotto quella tensione la curva è quella di fabbrica abbassata di 300 MHz, come in Afterburner
+          (si cambia in <i>Avanzate</i>). La curva nuova compare in verde nel grafico qui sotto. Le memorie sono uno scostamento come in Afterburner (+600 = +600 MHz).</p>
         <div class="row-btns"><button class="primary" id="gp-save">Salva</button><button id="gp-save-apply">Salva e applica</button><button id="gp-cancel">Annulla</button></div>
         <div class="prof-msg" id="gp-ed-msg"></div>
       </div>
@@ -1043,8 +1087,9 @@ function renderProfiles() {
         <label>Confronta con <select id="vf-ab"></select></label></div>
       <canvas id="vf-chart" class="vf-chart" width="900" height="320"></canvas>
       <div class="help" id="vf-info"></div>
-      <p class="help">Il grafico confronta la curva attiva nel driver con quella di un profilo di Afterburner.</p>
+      <p class="help">Il grafico confronta la curva attiva nel driver con quella di un profilo: i tuoi profili, la curva di fabbrica o quelli trovati in Afterburner.</p>
     </section>`;
+  buildRegTabs();
   const say = (id, t, ok) => { const m = $(id); m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; };
   view.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", async () => {
     if (modeBusy) return;
@@ -1053,6 +1098,7 @@ function renderProfiles() {
     catch (e) { say("mode-msg", String(e), false); }
     modeBusy = null;
     await loadProfiles();
+    await refreshIaModels(false);
   }));
   $("gpu-btn").addEventListener("click", async () => {
     if (modeBusy) return;
@@ -1090,6 +1136,7 @@ function renderProfiles() {
   initFans();
   initVf();
   initGpuProfiles();
+  initForget();
 }
 
 // ------------------------------------------------------------------ profili GPU
@@ -1109,6 +1156,76 @@ async function initGpuProfiles() {
   });
   window.gpSay = say;
   initGpEditor();
+}
+
+// ----- dimentica chat (Supermemory)
+let mcChats = [], mcSel = new Set(), mcShown = "", mcLoaded = false;
+function initForget() {
+  const msg = (t, cls) => { const m = $("mc-msg"); m.className = "prof-msg " + (cls ?? ""); m.innerHTML = t; };
+  const render = () => {
+    const t = $("mc-table");
+    t.innerHTML = mcChats.length
+      ? `<tr><th></th><th>Ultimo salvataggio</th><th>Da</th><th>Prima domanda</th><th class="num">Ricordi</th></tr>` + mcChats.map((c) =>
+        `<tr data-k="${esc(c.key)}" class="${mcShown === c.key ? "sel" : ""}"><td><input type="checkbox" ${mcSel.has(c.key) ? "checked" : ""}></td>
+          <td>${esc(c.quando)}</td><td>${esc(c.da)}${c.in_lavorazione ? ` <span class="help">(in lavorazione)</span>` : ""}</td>
+          <td class="mc-q">${esc(c.primo.length > 110 ? c.primo.slice(0, 109) + "…" : c.primo)}</td><td class="num">${c.ricordi}</td></tr>`).join("")
+      : "";
+    t.querySelectorAll("tr[data-k]").forEach((r) => r.addEventListener("click", (e) => {
+      const k = r.dataset.k;
+      if (e.target.type === "checkbox") { e.target.checked ? mcSel.add(k) : mcSel.delete(k); }
+      else { mcShown = k; const c = mcChats.find((x) => x.key === k); const p = $("mc-preview"); p.hidden = !c; p.textContent = c ? c.testo : ""; }
+      const b = $("mc-forget"); b.disabled = !mcSel.size; b.dataset.armed = ""; b.classList.remove("primary");
+      b.textContent = mcSel.size ? `Dimentica ${mcSel.size} chat` : "Dimentica le chat selezionate";
+      render();
+    }));
+  };
+  const load = async () => {
+    msg("Leggo le chat da Supermemory…");
+    $("mc-load").disabled = true;
+    try {
+      mcLoaded = true;
+      mcChats = await api.invoke("memchat_list");
+      const keys = new Set(mcChats.map((c) => c.key));
+      mcSel = new Set([...mcSel].filter((k) => keys.has(k)));
+      $("mc-start").hidden = true;
+      msg(mcChats.length ? `${mcChats.length} chat salvate.` : "Nessuna chat salvata.", "ok");
+    } catch (e) {
+      mcChats = [];
+      $("mc-start").hidden = !String(e).includes("spento");
+      msg(esc(String(e)), "bad");
+    } finally { $("mc-load").disabled = false; render(); }
+  };
+  $("mc-load").addEventListener("click", load);
+  $("mc-start").addEventListener("click", async () => {
+    msg("Avvio Supermemory…"); $("mc-start").disabled = true;
+    try { await api.invoke("supermemory_start"); await load(); } catch (e) { msg(esc(String(e)), "bad"); }
+    finally { $("mc-start").disabled = false; }
+  });
+  $("mc-forget").addEventListener("click", async () => {
+    const b = $("mc-forget"), sel = mcChats.filter((c) => mcSel.has(c.key));
+    if (!sel.length) return;
+    if (b.dataset.armed !== "1") {
+      const ric = sel.reduce((a, c) => a + c.ricordi, 0);
+      b.dataset.armed = "1"; b.classList.add("primary"); b.textContent = "Conferma: non si può annullare";
+      msg(`Faccio dimenticare ${sel.length} chat e i ${ric} ricordi estratti da lì. Premi di nuovo per confermare.`, "bad");
+      return;
+    }
+    b.disabled = true; msg("Cancello…");
+    try {
+      const r = await api.invoke("memchat_forget", { ids: sel.flatMap((c) => c.ids) });
+      mcSel.clear(); mcShown = ""; $("mc-preview").hidden = true;
+      b.dataset.armed = ""; b.classList.remove("primary"); b.textContent = "Dimentica le chat selezionate";
+      await load();
+      msg([`Fatto: ${r.cancellati} documenti cancellati.`,
+        r.occupati ? `${r.occupati} sono ancora in lavorazione e non si possono cancellare adesso: riprova tra qualche minuto.` : "",
+        r.errori.length ? `Errori: ${esc(r.errori.slice(0, 3).join(" · "))}` : "",
+        "Da sapere: se la chat è ancora aperta, il prossimo messaggio viene salvato di nuovo, quindi chiudila. Se lo stesso fatto è stato detto in un'altra chat, Supermemory lo ricorda da lì. Hermes e Claude hanno anche le loro note personali: se in quella chat hanno scritto lì qualcosa, chiedi a loro di toglierlo.",
+      ].filter(Boolean).join("<br>"), r.errori.length ? "bad" : "ok");
+    } catch (e) { msg(esc(String(e)), "bad"); b.disabled = false; }
+  });
+  mcLoaded = false;
+  window.mcLoad = load;
+  if (regTab === "ia" && sysCaps?.supermemory !== false) load();
 }
 
 // ----- editor dei profili GPU (curva a undervolt, memorie, limite di potenza)
@@ -1154,6 +1271,7 @@ async function openGpEditor(prof) {
     try {
       const factory = await api.invoke("gpu_factory_curve");
       vfInfo = { ...(vfInfo ?? { nvml: {}, ab_profiles: [] }), factory };
+      fillVfSelect();
       window.gpSay?.("", true);
     } catch (e) { window.gpSay?.(`Curva di fabbrica non disponibile: ${e}`, false); return; }
   }
@@ -1168,7 +1286,8 @@ async function openGpEditor(prof) {
   $("gp-mem").value = prof?.mem_offset ?? 0;
   // Scostamento sotto la tensione: quello del profilo di partenza (il primo punto), se ne ha uno costante.
   const lows = (prof?.punti ?? []).filter(([mv]) => mv < (prof?.max_mv ?? 0) - 1).map(([, o]) => o);
-  $("gp-low").value = lows.length && lows.every((o) => o === lows[0]) ? lows[0] : "";
+  // Profilo nuovo: -300 come Afterburner. Profilo esistente: il suo valore, vuoto (auto) se non è costante.
+  $("gp-low").value = !prof ? -300 : lows.length && lows.every((o) => o === lows[0]) ? lows[0] : "";
   $("gp-pl").value = prof?.power_limit ?? 100;
   ed.hidden = false; $("gp-ed-msg").textContent = "";
   gpPreview();
@@ -1206,6 +1325,7 @@ function initGpEditor() {
   $("gp-save-apply").addEventListener("click", () => save(true));
 }
 function renderGpuProfiles() {
+  if (vfInfo) { fillVfSelect(); drawVf(); }
   const box = $("gp-btns"); if (!box) return;
   const items = [{ nome: "", label: "Curva di fabbrica", sub: "" }, ...gpCfg.profili.map((p) => ({ nome: p.nome, label: p.nome,
     sub: `${Math.round(p.max_mhz)} MHz a ${Math.round(p.max_mv)} mV${p.power_limit ? ` · PL ${p.power_limit}%` : ""}${p.mem_offset ? ` · mem ${p.mem_offset > 0 ? "+" : ""}${p.mem_offset}` : ""}` }))];
@@ -1359,10 +1479,10 @@ function updateFansLive(s) {
 }
 
 // ------------------------------------------------------------------ curva GPU
-let vfInfo = null;
+let vfInfo = null, vfPicked = false;
 function initVf() {
   $("vf-read").addEventListener("click", readVf);
-  $("vf-ab").addEventListener("change", drawVf);
+  $("vf-ab").addEventListener("change", () => { vfPicked = true; drawVf(); });
   if (vfInfo) { fillVfSelect(); drawVf(); } else readVf();
 }
 async function readVf() {
@@ -1370,11 +1490,38 @@ async function readVf() {
   vfInfo = await api.invoke("gpu_curve_info").catch((e) => ({ curve_error: String(e), nvml: {}, ab_profiles: [] }));
   fillVfSelect(); drawVf();
 }
+// Menu "Confronta con": i profili dell'app (curva effettiva = fabbrica + scostamenti, resa non
+// decrescente come fa il driver), la curva di fabbrica e i profili trovati in Afterburner.
 function fillVfSelect() {
   const sel = $("vf-ab"); if (!sel) return;
-  const name = (n) => n === "Startup" ? "Afterburner: profilo all'avvio" : n === "Defaults" ? "Afterburner: curva di fabbrica" : `Afterburner: ${n.replace("Profile", "Profilo ")}`;
-  sel.innerHTML = `<option value="">nessun profilo</option>` + (vfInfo?.ab_profiles ?? []).map((p, i) =>
-    `<option value="${i}" ${p.name === "Startup" ? "selected" : ""}>${esc(name(p.name))} (${Math.round(p.max_mhz)} MHz a ${Math.round(p.max_mv)} mV${p.power_limit ? `, PL ${p.power_limit}%` : ""})</option>`).join("");
+  const prev = sel.value;
+  const abName = (n) => n === "Startup" ? "profilo all'avvio" : n === "Defaults" ? "curva di fabbrica" : n.replace("Profile", "Profilo ");
+  const info = (mhz, mv, pl) => `${Math.round(mhz)} MHz a ${Math.round(mv)} mV${pl ? `, PL ${pl}%` : ""}`;
+  const app = baseCurve().length ? gpCfg.profili.map((p) => `<option value="p:${esc(p.nome)}">${esc(p.nome)} (${info(p.max_mhz, p.max_mv, p.power_limit)})</option>`) : [];
+  const abs = (vfInfo?.ab_profiles ?? []).map((p, i) => `<option value="a:${i}">${esc(abName(p.name))} (${info(p.max_mhz, p.max_mv, p.power_limit)})</option>`);
+  sel.innerHTML = `<option value="">nessun profilo</option>`
+    + (app.length ? `<optgroup label="Profili dell'app">${baseCurve().length ? `<option value="f">Curva di fabbrica</option>` : ""}${app.join("")}</optgroup>` : "")
+    + (abs.length ? `<optgroup label="Afterburner">${abs.join("")}</optgroup>` : "");
+  const has = (v) => [...sel.options].some((o) => o.value === v);
+  const startup = (vfInfo?.ab_profiles ?? []).findIndex((p) => p.name === "Startup");
+  sel.value = vfPicked && has(prev) ? prev : gpCfg.attivo && has(`p:${gpCfg.attivo}`) ? `p:${gpCfg.attivo}` : startup >= 0 ? `a:${startup}` : "";
+}
+function vfCompare() {
+  const v = $("vf-ab")?.value ?? "";
+  if (v.startsWith("a:")) {
+    const ab = vfInfo?.ab_profiles?.[+v.slice(2)]; if (!ab) return null;
+    return { label: "Afterburner", pts: ab.points.map((p) => [p.mv, p.base + p.offset]), mhz: ab.max_mhz, mv: ab.max_mv, mem: ab.mem_offset, pl: ab.power_limit };
+  }
+  const base = baseCurve(); if (!base.length) return null;
+  if (v === "f") return { label: "Curva di fabbrica", pts: base.map((p) => [p.mv, p.base]), mem: 0, pl: 100 };
+  if (!v.startsWith("p:")) return null;
+  const prof = gpCfg.profili.find((p) => p.nome === v.slice(2)); if (!prof) return null;
+  let run = 0;
+  const pts = base.map((b) => {
+    const o = prof.punti.find(([mv]) => Math.abs(mv - b.mv) < 1)?.[1] ?? 0;
+    run = Math.max(run, b.base + o); return [b.mv, run];
+  });
+  return { label: prof.nome, pts, mhz: prof.max_mhz, mv: prof.max_mv, mem: prof.mem_offset, pl: prof.power_limit };
 }
 function drawVf() {
   const cv = $("vf-chart"); if (!cv || !vfInfo) return;
@@ -1382,8 +1529,8 @@ function drawVf() {
   const col = (v, d) => css.getPropertyValue(v).trim() || d;
   ctx.clearRect(0, 0, W, H);
   const cur = (vfInfo.curve?.points ?? []).map((p) => [p.uv / 1000, p.khz / 1000]);
-  const ab = vfInfo.ab_profiles?.[+$("vf-ab").value];
-  const abPts = $("vf-ab").value === "" || !ab ? [] : ab.points.map((p) => [p.mv, p.base + p.offset]);
+  const ab = vfCompare();
+  const abPts = ab ? ab.pts : [];
   const all = [...cur, ...abPts];
   const x0 = 700, x1 = 1100, y0 = 0, y1 = Math.max(2200, ...all.map((p) => p[1] + 50));
   const L = 50, R = W - 10, T = 10, B = H - 30;
@@ -1400,7 +1547,7 @@ function drawVf() {
   $("vf-info").innerHTML = [
     c ? `<b style="color:${col("--accent", "#3b82f6")}">Driver</b> (${esc(c.gpu)}): ${c.points.length} punti, massimo ${maxCur ? `${Math.round(maxCur[1])} MHz a ${Math.round(maxCur[0])} mV` : "–"}.`
       : `Curva dal driver non leggibile: ${esc(vfInfo.curve_error ?? "?")}`,
-    ab ? `<b style="color:${col("--warning", "#e0a000")}">Afterburner</b>: massimo ${Math.round(ab.max_mhz)} MHz a ${Math.round(ab.max_mv)} mV, memorie +${ab.mem_offset ?? 0} MHz, limite di potenza ${ab.power_limit ?? "–"}%.` : "",
+    ab ? `<b style="color:${col("--warning", "#e0a000")}">${esc(ab.label)}</b>: ${ab.mhz ? `massimo ${Math.round(ab.mhz)} MHz a ${Math.round(ab.mv)} mV, ` : ""}memorie ${(ab.mem ?? 0) >= 0 ? "+" : ""}${ab.mem ?? 0} MHz, limite di potenza ${ab.pl ?? "–"}%.` : "",
     `Regolazioni NVML: core ${n.gpc_offset_mhz ?? "–"} MHz, memorie ${n.mem_offset_mhz ?? "–"} MHz, limite di potenza ${n.power_limit_w ?? "–"} W (fabbrica ${n.power_default_w ?? "–"} W, da ${n.power_min_w ?? "–"} a ${n.power_max_w ?? "–"} W)${n.error ? ` · ${esc(n.error)}` : ""}.`,
     vfPreview.length ? `<b style="color:${col("--success", "#22c55e")}">Profilo in modifica</b>: massimo ${$("gp-mhz")?.value} MHz a ${$("gp-mv")?.value} mV.` : "",
     vfInfo.dump ? `Copia dei dati: <code>${esc(vfInfo.dump)}</code>` : "",
@@ -1411,7 +1558,9 @@ function updateProfiles(fillInputs) {
   const busy = modeBusy ?? modeState?.running;
   view.querySelectorAll("[data-mode]").forEach((b) => {
     const m = b.dataset.mode;
-    b.classList.toggle("on", modeState?.attiva === m);
+    // Lo stato segue la realtà: IA se un modello è caricato, gioco solo se l'hai avviata e non c'è un modello.
+    const eff = iaLoaded.length ? "ia" : modeState?.attiva === "gioco" ? "gioco" : "";
+    b.classList.toggle("on", eff === m);
     b.classList.toggle("busy", busy === m);
     b.disabled = !!busy;
   });
@@ -1454,6 +1603,7 @@ async function applyCaps() {
   off("sec-modes", ai ? "" : "Per usare le modalità serve un programma per i modelli locali: <b>Unsloth Studio</b>, <b>Ollama</b> o <b>LM Studio</b>. Installane uno e riapri l'app: le modalità si attivano da sole.");
   const nv = c.nvidia ? "" : "Disponibile solo con schede video <b>NVIDIA</b>.";
   for (const id of ["sec-gpu", "sec-gp", "sec-vf"]) off(id, nv);
+  off("sec-forget", c.supermemory ? "" : "Serve <b>Supermemory</b> installato in locale (cartella .supermemory nella cartella utente): qui si cancellano le chat che ha salvato.");
   if (c.nvidia && !c.afterburner) { $("gp-import").disabled = true; $("gp-import").title = "MSI Afterburner non è installato o non ha profili salvati"; }
   if (!modeState?.preset_file) $("ia-import").hidden = true;
   $("sec-nocaps").hidden = true;
@@ -1476,6 +1626,7 @@ async function refreshIaModels(loud) {
     if (loud && m) { m.className = "prof-msg bad"; m.textContent = String(e); }
   }
   renderIaPick();
+  updateProfiles(false);
 }
 const ENGINE = { studio: "Unsloth Studio", ollama: "Ollama", lmstudio: "LM Studio" };
 const eng = (m) => m || "studio";
@@ -1514,6 +1665,13 @@ function renderIaPick() {
   if (sub) sub.textContent = cur ? `Carica ${modeState.ia_preset || modelName(modeState.ia_modello)} in ${ENGINE[curEng]}; accende quello che serve.` : "Scegli qui sotto il modello da caricare.";
 }
 
+// Profili GPU, ventole e modalita' salvati nel backup (assenti nei backup precedenti alla 0.10.3).
+async function restoreFiles(text) {
+  const done = await api.invoke("backup_restore_files", { json: text });
+  gpCfg = await api.invoke("gpu_profiles_get").catch(() => gpCfg);
+  const names = { "gpu-profili.json": "profili GPU", "ventole.json": "ventole", "profili.json": "modalità e IA locale" };
+  return done.length ? `, ${done.map((f) => names[f] ?? f).join(", ")}` : "";
+}
 async function loadBackups() {
   const t = $("bk-list");
   if (!t) return;
@@ -1526,8 +1684,9 @@ async function loadBackups() {
   t.querySelectorAll(".bk-restore").forEach((b) => b.addEventListener("click", async () => {
     if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = "Conferma ripristino"; b.classList.add("primary"); return; }
     try {
-      const obj = JSON.parse(await api.invoke("backup_read", { name: b.dataset.name }));
+      const text = await api.invoke("backup_read", { name: b.dataset.name }), obj = JSON.parse(text);
       await api.invoke("backup_now");
+      await restoreFiles(text);
       applySettings(obj, true);
       setTab("dashboard");
     } catch (e) { const m = $("bk-msg"); if (m) m.textContent = String(e); }
