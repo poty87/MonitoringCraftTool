@@ -952,7 +952,8 @@ async function loadProfiles() {
   if (activeTab === "profiles") updateProfiles();
 }
 function renderProfiles() {
-  view.innerHTML = `<section class="card"><div class="card-head"><h2>Modalità d'uso</h2></div>
+  view.innerHTML = `<section class="card" id="sec-nocaps" hidden><div class="card-head"><h2>Su questo PC</h2></div><div class="help" id="caps-info"></div></section>
+    <section class="card" id="sec-modes"><div class="card-head"><h2>Modalità d'uso</h2></div>
       <div class="modes">
         <button class="mode-btn" data-mode="gioco"><b>Modalità gioco</b><span>Scarica il modello LLM e libera la VRAM; la GPU torna alle frequenze automatiche.</span></button>
         <button class="mode-btn" data-mode="ia"><b>Modalità IA</b><span id="ia-sub">Accende Unsloth Studio e Supermemory e carica il modello scelto qui sotto.</span></button>
@@ -961,18 +962,18 @@ function renderProfiles() {
       <div class="prof-msg" id="mode-msg"></div>
       <div class="ia-pick">
         <label>Modello della modalità IA <select id="ia-pick"></select></label>
-        <button id="ia-refresh">Aggiorna da Unsloth Studio</button>
+        <button id="ia-refresh">Aggiorna l'elenco</button>
         <button id="ia-import">Importa le configurazioni di local-llm</button>
       </div>
       <div class="help" id="ia-info"></div>
       <div class="prof-msg" id="ia-msg"></div>
-      <p class="help">La modalità IA accende, se sono spenti, il server di Unsloth Studio senza finestra e Supermemory, poi carica il modello scelto.
-        Un modello installato usa le impostazioni salvate nel suo ingranaggio in Studio; una configurazione (importata da profiles.json di local-llm)
-        aggiunge le sue: quantizzazione, contesto, cache KV, argomenti di llama.cpp. Se è caricato un altro modello chiede prima di sostituirlo.
-        La modalità gioco aspetta che Supermemory finisca di salvare, scarica il modello (chiede se non è quello della modalità IA),
+      <p class="help">La modalità IA accende, se è spento, il programma del modello scelto (Unsloth Studio senza finestra, Ollama o il server di LM Studio)
+        e Supermemory se è installato, poi carica il modello. Un modello di Unsloth Studio usa le impostazioni salvate nel suo ingranaggio; una configurazione
+        (importata da profiles.json di local-llm) aggiunge le sue: quantizzazione, contesto, cache KV, argomenti di llama.cpp. Se è caricato un altro modello chiede prima di sostituirlo.
+        La modalità gioco aspetta che Supermemory finisca di salvare, scarica i modelli da tutti i programmi (chiede se non è quello della modalità IA),
         chiude Supermemory e il server di Studio senza finestra (non l'app di Studio, se è aperta) e riporta la GPU in automatico.</p>
     </section>
-    <section class="card"><div class="card-head"><h2>GPU a frequenze fisse</h2></div>
+    <section class="card" id="sec-gpu"><div class="card-head"><h2>GPU a frequenze fisse</h2></div>
       <div class="gpu-lock">
         <button class="mode-btn" id="gpu-btn"><b>GPU a frequenze fisse</b><span id="gpu-sub"></span></button>
         <div class="gpu-fields">
@@ -1011,15 +1012,31 @@ function renderProfiles() {
         Chiudendo l'app tutte le ventole tornano al BIOS. <b>Disattiva il controllo ventole di Armoury Crate (Fan Xpert)</b>,
         altrimenti i due programmi si contendono le ventole.</p>
     </section>
-    <section class="card"><div class="card-head"><h2>Profili della GPU</h2></div>
+    <section class="card" id="sec-gp"><div class="card-head"><h2>Profili della GPU</h2></div>
       <div class="fan-btns" id="gp-btns"></div>
-      <div class="row-btns"><button id="gp-import">Importa i profili da Afterburner</button><button id="gp-del">Elimina un profilo…</button></div>
+      <div class="row-btns"><button id="gp-new">Nuovo profilo…</button><button id="gp-edit">Modifica un profilo…</button>
+        <button id="gp-import">Importa i profili da Afterburner</button><button id="gp-del">Elimina un profilo…</button></div>
       <div class="prof-msg" id="gp-msg"></div>
-      <p class="help">Ogni profilo applica la curva tensione/frequenza e il limite di potenza salvati in Afterburner (le memorie per ora no).
-        Dopo la scrittura l'app rilegge la curva e, se non coincide, rimette quella di fabbrica. All'avvio di Windows l'app riapplica
-        l'ultimo profilo scelto, come faceva Afterburner: <b>tieni Afterburner chiuso o disinstallalo</b>, altrimenti all'avvio applica il suo.</p>
+      <div class="gp-editor" id="gp-editor" hidden>
+        <h3 id="gp-ed-title">Nuovo profilo</h3>
+        <div class="gp-grid">
+          <label>Nome <input type="text" id="gp-name" maxlength="40"></label>
+          <label>Frequenza massima <input type="number" id="gp-mhz" min="600" max="2400" step="15"> MHz</label>
+          <label>raggiunta a <select id="gp-mv"></select></label>
+          <label>Memorie <input type="number" id="gp-mem" min="-1000" max="1500" step="50"> MHz</label>
+          <label>Limite di potenza <input type="number" id="gp-pl" min="40" max="115" step="1"> %</label>
+        </div>
+        <p class="help">Come l'undervolt di Afterburner: fino alla tensione scelta la curva sale come quella di fabbrica, spostata quanto serve
+          per arrivare alla frequenza massima; da lì in su resta piatta, quindi la GPU non supera mai quella tensione.
+          La curva nuova compare in verde nel grafico qui sotto. Le memorie sono uno scostamento come in Afterburner (+600 = +600 MHz).</p>
+        <div class="row-btns"><button class="primary" id="gp-save">Salva</button><button id="gp-save-apply">Salva e applica</button><button id="gp-cancel">Annulla</button></div>
+        <div class="prof-msg" id="gp-ed-msg"></div>
+      </div>
+      <p class="help">Ogni profilo applica la curva tensione/frequenza, il limite di potenza e lo scostamento delle memorie. Puoi crearli qui
+        o importarli da Afterburner. Dopo la scrittura l'app rilegge la curva e, se non coincide, rimette quella di fabbrica. All'avvio di Windows l'app riapplica
+        l'ultimo profilo scelto: <b>tieni Afterburner chiuso o disinstallalo</b>, altrimenti all'avvio applica il suo.</p>
     </section>
-    <section class="card"><div class="card-head"><h2>Curva tensione/frequenza della GPU</h2></div>
+    <section class="card" id="sec-vf"><div class="card-head"><h2>Curva tensione/frequenza della GPU</h2></div>
       <div class="row-btns"><button id="vf-read">Leggi la curva dal driver</button>
         <label>Confronta con <select id="vf-ab"></select></label></div>
       <canvas id="vf-chart" class="vf-chart" width="900" height="320"></canvas>
@@ -1054,7 +1071,8 @@ function renderProfiles() {
   });
   $("ia-pick").addEventListener("change", async (e) => {
     const v = e.target.value;
-    const arg = v.startsWith("p:") ? { preset: v.slice(2), model: null } : { preset: null, model: v.slice(2) };
+    const rest = v.slice(2), cut = rest.indexOf(":");
+    const arg = v.startsWith("p:") ? { preset: rest, model: null, engine: null } : { preset: null, engine: rest.slice(0, cut), model: rest.slice(cut + 1) };
     try { modeState = await api.invoke("modes_set_ia", arg); say("ia-msg", "Scelta salvata: la usa la prossima modalità IA.", true); renderIaPick(); }
     catch (err) { say("ia-msg", String(err), false); renderIaPick(); }
   });
@@ -1064,6 +1082,7 @@ function renderProfiles() {
     catch (err) { say("ia-msg", String(err), false); }
   });
   refreshIaModels(false);
+  applyCaps();
   updateProfiles(true);
   loadProfiles().then(() => updateProfiles(true));
   initFans();
@@ -1087,16 +1106,97 @@ async function initGpuProfiles() {
     say(box.classList.contains("deleting") ? "Clicca il profilo da eliminare (di nuovo il bottone per annullare)." : "", true);
   });
   window.gpSay = say;
+  initGpEditor();
+}
+
+// ----- editor dei profili GPU (curva a undervolt, memorie, limite di potenza)
+let gpEdit = null, vfPreview = [];
+function baseCurve() {
+  return (vfInfo?.curve?.points ?? []).map((p) => ({ mv: p.uv / 1000, base: (p.khz - p.delta_raw) / 1000 }));
+}
+function buildCurve(F, V) {
+  const base = baseCurve(); if (!base.length) return null;
+  let at = base.find((p) => Math.abs(p.mv - V) < 1) ?? base.reduce((a, b) => (Math.abs(b.mv - V) < Math.abs(a.mv - V) ? b : a));
+  const shift = F - at.base;
+  return base.map((p) => {
+    const f = p.mv < at.mv ? Math.min(p.base + shift, F) : F;
+    return [p.mv, Math.max(-1000, Math.min(600, Math.round(f - p.base)))];
+  });
+}
+function gpPreview() {
+  const F = +$("gp-mhz").value, V = +$("gp-mv").value;
+  const pts = F > 0 && V > 0 ? buildCurve(F, V) : null;
+  const base = baseCurve();
+  vfPreview = pts ? pts.map(([mv, off], i) => [mv, base[i].base + off]) : [];
+  const m = $("gp-ed-msg");
+  const reach = vfPreview.find((q) => Math.abs(q[0] - V) < 1);
+  if (pts && reach && reach[1] < F - 1) { m.className = "prof-msg bad"; m.textContent = `A ${V} mV si arriva al massimo a ${Math.round(reach[1])} MHz: il driver accetta al massimo +600 MHz rispetto alla curva di fabbrica. Scegli una tensione più alta o una frequenza più bassa.`; }
+  else if (m.classList.contains("bad")) m.textContent = "";
+  drawVf();
+}
+function openGpEditor(prof) {
+  const ed = $("gp-editor");
+  if (!baseCurve().length) { window.gpSay?.("Per creare un profilo serve la curva del driver: premi «Leggi la curva dal driver» più sotto.", false); return; }
+  gpEdit = prof ? prof.nome : "";
+  $("gp-ed-title").textContent = prof ? `Modifica ${prof.nome}` : "Nuovo profilo";
+  $("gp-name").value = prof ? prof.nome : `Profilo ${(gpCfg.profili.length + 1)}`;
+  $("gp-mv").innerHTML = baseCurve().filter((p) => p.mv >= 700 && p.mv <= 1100).map((p) => `<option value="${p.mv}">${p.mv.toFixed(p.mv % 1 ? 2 : 0)} mV</option>`).join("");
+  const near = (v) => [...$("gp-mv").options].reduce((a, o) => (Math.abs(+o.value - v) < Math.abs(+a.value - v) ? o : a), $("gp-mv").options[0]);
+  const mv = prof?.max_mv || 875, mhz = prof?.max_mhz || 1845;
+  $("gp-mv").value = near(mv).value;
+  $("gp-mhz").value = Math.round(mhz);
+  $("gp-mem").value = prof?.mem_offset ?? 0;
+  $("gp-pl").value = prof?.power_limit ?? 100;
+  ed.hidden = false; $("gp-ed-msg").textContent = "";
+  gpPreview();
+  ed.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+function initGpEditor() {
+  $("gp-new").addEventListener("click", () => openGpEditor(null));
+  $("gp-edit").addEventListener("click", () => {
+    const box = $("gp-btns");
+    box.classList.toggle("editing");
+    window.gpSay?.(box.classList.contains("editing") ? "Clicca il profilo da modificare." : "", true);
+  });
+  for (const id of ["gp-mhz", "gp-mv"]) $(id).addEventListener("input", gpPreview);
+  $("gp-cancel").addEventListener("click", () => { $("gp-editor").hidden = true; vfPreview = []; drawVf(); });
+  const save = async (apply) => {
+    const m = $("gp-ed-msg");
+    const F = +$("gp-mhz").value, V = +$("gp-mv").value, pts = buildCurve(F, V);
+    if (!pts) { m.className = "prof-msg bad"; m.textContent = "Curva del driver non disponibile."; return; }
+    const int = (id) => { const v = parseInt($(id).value, 10); return Number.isFinite(v) ? v : null; };
+    const profilo = { nome: $("gp-name").value.trim(), punti: pts, power_limit: int("gp-pl"), mem_offset: int("gp-mem"), max_mhz: F, max_mv: V };
+    try {
+      gpCfg = await api.invoke("gpu_profile_save", { profilo, vecchio: gpEdit || null });
+      renderGpuProfiles();
+      m.className = "prof-msg ok"; m.textContent = `${profilo.nome} salvato.`;
+      gpEdit = profilo.nome;
+      if (apply) {
+        m.textContent = `Applico ${profilo.nome}…`;
+        m.textContent = await api.invoke("gpu_profile_apply", { nome: profilo.nome });
+        gpCfg = await api.invoke("gpu_profiles_get").catch(() => gpCfg);
+        renderGpuProfiles(); vfPreview = []; readVf();
+      }
+    } catch (e) { m.className = "prof-msg bad"; m.textContent = String(e); }
+  };
+  $("gp-save").addEventListener("click", () => save(false));
+  $("gp-save-apply").addEventListener("click", () => save(true));
 }
 function renderGpuProfiles() {
   const box = $("gp-btns"); if (!box) return;
   const items = [{ nome: "", label: "Curva di fabbrica", sub: "" }, ...gpCfg.profili.map((p) => ({ nome: p.nome, label: p.nome,
-    sub: `${Math.round(p.max_mhz)} MHz a ${Math.round(p.max_mv)} mV${p.power_limit ? ` · PL ${p.power_limit}%` : ""}` }))];
+    sub: `${Math.round(p.max_mhz)} MHz a ${Math.round(p.max_mv)} mV${p.power_limit ? ` · PL ${p.power_limit}%` : ""}${p.mem_offset ? ` · mem ${p.mem_offset > 0 ? "+" : ""}${p.mem_offset}` : ""}` }))];
   box.innerHTML = items.map((i) => `<button class="mode-btn small ${gpCfg.attivo === i.nome ? "on" : ""}" data-gp="${esc(i.nome)}"><b>${esc(i.label)}</b>${i.sub ? `<span>${esc(i.sub)}</span>` : ""}</button>`).join("")
     + (gpCfg.profili.length ? "" : `<p class="help">Nessun profilo: premi <b>Importa i profili da Afterburner</b>.</p>`);
   box.querySelectorAll("[data-gp]").forEach((b) => b.addEventListener("click", async () => {
     if (gpBusy) return;
     const nome = b.dataset.gp;
+    if (box.classList.contains("editing")) {
+      box.classList.remove("editing"); window.gpSay?.("", true);
+      const prof = gpCfg.profili.find((p) => p.nome === nome);
+      if (prof) openGpEditor(prof);
+      return;
+    }
     if (box.classList.contains("deleting")) {
       if (!nome) return;
       gpCfg = await api.invoke("gpu_profiles_delete", { nome }); box.classList.remove("deleting"); renderGpuProfiles(); window.gpSay?.(`${nome} eliminato.`, true); return;
@@ -1271,6 +1371,7 @@ function drawVf() {
   const plot = (pts, color, w) => { const p = pts.filter((q) => q[0] >= x0 && q[0] <= x1); if (!p.length) return; ctx.strokeStyle = color; ctx.lineWidth = w; ctx.beginPath(); p.forEach((q, i) => (i ? ctx.lineTo(X(q[0]), Y(q[1])) : ctx.moveTo(X(q[0]), Y(q[1])))); ctx.stroke(); };
   plot(abPts, col("--warning", "#e0a000"), 2);
   plot(cur, col("--accent", "#3b82f6"), 2.5);
+  plot(vfPreview, col("--success", "#22c55e"), 2.5);
   const n = vfInfo.nvml ?? {}, c = vfInfo.curve;
   let maxCur = null; for (const p of cur) if (!maxCur || p[1] > maxCur[1] + 0.5) maxCur = p;
   $("vf-info").innerHTML = [
@@ -1278,6 +1379,7 @@ function drawVf() {
       : `Curva dal driver non leggibile: ${esc(vfInfo.curve_error ?? "?")}`,
     ab ? `<b style="color:${col("--warning", "#e0a000")}">Afterburner</b>: massimo ${Math.round(ab.max_mhz)} MHz a ${Math.round(ab.max_mv)} mV, memorie +${ab.mem_offset ?? 0} MHz, limite di potenza ${ab.power_limit ?? "–"}%.` : "",
     `Regolazioni NVML: core ${n.gpc_offset_mhz ?? "–"} MHz, memorie ${n.mem_offset_mhz ?? "–"} MHz, limite di potenza ${n.power_limit_w ?? "–"} W (fabbrica ${n.power_default_w ?? "–"} W, da ${n.power_min_w ?? "–"} a ${n.power_max_w ?? "–"} W)${n.error ? ` · ${esc(n.error)}` : ""}.`,
+    vfPreview.length ? `<b style="color:${col("--success", "#22c55e")}">Profilo in modifica</b>: massimo ${$("gp-mhz")?.value} MHz a ${$("gp-mv")?.value} mV.` : "",
     vfInfo.dump ? `Copia dei dati: <code>${esc(vfInfo.dump)}</code>` : "",
   ].filter(Boolean).join("<br>");
 }
@@ -1309,9 +1411,30 @@ function updateProfiles(fillInputs) {
   f.className = "prof-msg";
   f.textContent = modeState?.running && modeState?.fase ? modeState.fase : "";
   renderIaPick();
+  view.querySelectorAll(".card.unavailable button, .card.unavailable input, .card.unavailable select").forEach((el) => (el.disabled = true));
 }
 
-let iaLoaded = [];
+let iaLoaded = [], sysCaps = null;
+// Mostra solo le sezioni che hanno senso su questo PC e spiega cosa manca.
+async function applyCaps() {
+  if (!sysCaps) sysCaps = await api.invoke("system_caps").catch(() => null);
+  if (!sysCaps || activeTab !== "profiles" || !$("sec-modes")) return;
+  const c = sysCaps, ai = c.studio || c.ollama || c.lmstudio;
+  // Le funzioni restano visibili ma spente, con la spiegazione di cosa serve per attivarle.
+  const off = (id, why) => {
+    const sec = $(id); if (!sec) return;
+    sec.classList.toggle("unavailable", !!why);
+    sec.querySelector(".unavail-note")?.remove();
+    sec.querySelectorAll("button, input, select").forEach((el) => { if (why) el.disabled = true; });
+    if (why) sec.querySelector(".card-head").insertAdjacentHTML("afterend", `<div class="unavail-note">${why}</div>`);
+  };
+  off("sec-modes", ai ? "" : "Per usare le modalità serve un programma per i modelli locali: <b>Unsloth Studio</b>, <b>Ollama</b> o <b>LM Studio</b>. Installane uno e riapri l'app: le modalità si attivano da sole.");
+  const nv = c.nvidia ? "" : "Disponibile solo con schede video <b>NVIDIA</b>.";
+  for (const id of ["sec-gpu", "sec-gp", "sec-vf"]) off(id, nv);
+  if (c.nvidia && !c.afterburner) { $("gp-import").disabled = true; $("gp-import").title = "MSI Afterburner non è installato o non ha profili salvati"; }
+  if (!modeState?.preset_file) $("ia-import").hidden = true;
+  $("sec-nocaps").hidden = true;
+}
 /// Rilegge da Studio modelli installati e caricati (silenzioso se Studio e' spento).
 async function refreshIaModels(loud) {
   const m = $("ia-msg");
@@ -1331,17 +1454,27 @@ async function refreshIaModels(loud) {
   }
   renderIaPick();
 }
+const ENGINE = { studio: "Unsloth Studio", ollama: "Ollama", lmstudio: "LM Studio" };
+const eng = (m) => m || "studio";
 function renderIaPick() {
   const sel = $("ia-pick"); if (!sel || !modeState) return;
   const presets = modeState.preset ?? [], models = modeState.modelli ?? [];
-  const cur = modeState.ia_preset ? "p:" + modeState.ia_preset : modeState.ia_modello ? "m:" + modeState.ia_modello : "";
+  const curEng = eng(modeState.ia_motore);
+  const cur = modeState.ia_preset ? "p:" + modeState.ia_preset : modeState.ia_modello ? `m:${curEng}:${modeState.ia_modello}` : "";
   const modelName = (id) => models.find((x) => x.path === id || x.model_id === id)?.nome ?? id;
   let html = cur ? "" : `<option value="" selected>— scegli —</option>`;
-  if (presets.length) html += `<optgroup label="Configurazioni (local-llm)">` + presets.map((p) =>
-    `<option value="p:${esc(p.nome)}">${esc(p.nome)} · ${esc(modelName(p.modello))}</option>`).join("") + `</optgroup>`;
-  if (models.length) html += `<optgroup label="Modelli installati (impostazioni di Studio)">` + models.map((x) =>
-    `<option value="m:${esc(x.path)}">${esc(x.nome)}${x.formato ? ` (${esc(x.formato)})` : ""}</option>`).join("") + `</optgroup>`;
-  if (cur && ![...presets.map((p) => "p:" + p.nome), ...models.map((x) => "m:" + x.path)].includes(cur))
+  const values = [];
+  if (presets.length) html += `<optgroup label="Configurazioni (local-llm, Unsloth Studio)">` + presets.map((p) => {
+    values.push("p:" + p.nome);
+    return `<option value="p:${esc(p.nome)}">${esc(p.nome)} · ${esc(modelName(p.modello))}</option>`; }).join("") + `</optgroup>`;
+  for (const e of Object.keys(ENGINE)) {
+    const list = models.filter((x) => eng(x.motore) === e);
+    if (!list.length) continue;
+    html += `<optgroup label="${ENGINE[e]}${e === "studio" ? " (impostazioni salvate in Studio)" : ""}">` + list.map((x) => {
+      const v = `m:${e}:${x.path}`; values.push(v);
+      return `<option value="${esc(v)}">${esc(x.nome)}${x.formato && x.formato !== e ? ` (${esc(x.formato)})` : ""}</option>`; }).join("") + `</optgroup>`;
+  }
+  if (cur && !values.includes(cur))
     html = `<option value="${esc(cur)}">${esc(modeState.ia_preset || modeState.ia_modello)}</option>` + html;
   if (document.activeElement !== sel) { sel.innerHTML = html; sel.value = cur; }
   const p = presets.find((x) => x.nome === modeState.ia_preset);
@@ -1350,12 +1483,12 @@ function renderIaPick() {
     o.n_parallel ? `${o.n_parallel} corsie` : "", (o.llama_extra_args ?? []).length ? `llama.cpp: ${o.llama_extra_args.join(" ")}` : ""].filter(Boolean).join(" · ");
   $("ia-info").innerHTML = [
     iaLoaded.length ? `Caricato ora in Studio: <b>${esc(iaLoaded.map(modelName).join(", "))}</b>` : "",
-    cur ? `Sceglierà: <b>${esc(modeState.ia_preset ? modeState.ia_preset + " · " + modelName(modeState.ia_modello) : modelName(modeState.ia_modello))}</b>${opts ? ` — ${esc(opts)}` : " — impostazioni salvate in Studio"}` : "",
+    cur ? `Sceglierà: <b>${esc(modeState.ia_preset ? modeState.ia_preset + " · " + modelName(modeState.ia_modello) : modelName(modeState.ia_modello))}</b> in ${ENGINE[curEng]}${opts ? ` — ${esc(opts)}` : curEng === "studio" ? " — impostazioni salvate in Studio" : ""}` : "",
     p?.nota ? `<details><summary>Note della configurazione</summary>${esc(p.nota)}</details>` : "",
-    !models.length ? "Elenco dei modelli vuoto: con Unsloth Studio acceso premi <b>Aggiorna da Unsloth Studio</b>." : "",
+    !models.length ? "Elenco dei modelli vuoto: con Unsloth Studio, Ollama o LM Studio acceso premi <b>Aggiorna l'elenco</b>." : "",
   ].filter(Boolean).join("<br>");
   const sub = $("ia-sub");
-  if (sub) sub.textContent = cur ? `Carica ${modeState.ia_preset || modelName(modeState.ia_modello)}; accende Studio e Supermemory se servono.` : "Scegli qui sotto il modello da caricare.";
+  if (sub) sub.textContent = cur ? `Carica ${modeState.ia_preset || modelName(modeState.ia_modello)} in ${ENGINE[curEng]}; accende quello che serve.` : "Scegli qui sotto il modello da caricare.";
 }
 
 async function loadBackups() {

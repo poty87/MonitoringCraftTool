@@ -161,6 +161,8 @@ pub fn run(action: &str) -> Result<ProfileState, String> {
 pub struct ModeConfig {
     /// Modello di Unsloth Studio che la modalita' IA carica (percorso o id di Studio).
     pub ia_modello: String,
+    /// Programma che serve il modello: "studio" (o vuoto), "ollama", "lmstudio".
+    pub ia_motore: String,
     /// Opzioni di caricamento in piu' rispetto a quelle salvate in Studio (chiavi di /v1/load).
     pub ia_opzioni: serde_json::Map<String, serde_json::Value>,
     /// Ultimo elenco dei modelli installati letto da Studio (per mostrarlo anche a Studio spento).
@@ -192,7 +194,8 @@ impl ModeConfig {
         if self.ia_preset.is_empty() { m.nome.clone() } else { format!("{} ({})", m.nome, self.ia_preset) }
     }
     pub fn ia_model(&self) -> Option<&localai::StudioModel> {
-        self.modelli.iter().find(|m| m.path == self.ia_modello).or_else(|| self.modelli.iter().find(|m| m.matches(&self.ia_modello)))
+        let same = |m: &&localai::StudioModel| motore(&m.motore) == motore(&self.ia_motore);
+        self.modelli.iter().filter(same).find(|m| m.path == self.ia_modello).or_else(|| self.modelli.iter().filter(same).find(|m| m.matches(&self.ia_modello)))
     }
     pub fn ia_name(&self) -> String {
         self.ia_model().map(|m| m.nome.clone()).unwrap_or_else(|| self.ia_modello.clone())
@@ -218,31 +221,137 @@ fn save_modes(c: &ModeConfig) -> Result<(), String> {
 
 /// Rilegge da Studio i modelli installati e li salva; ritorna anche quelli caricati ora.
 pub fn refresh_models() -> Result<(ModeConfig, Vec<String>), String> {
-    let studio = localai::Studio::new()?;
-    if !studio.reachable() {
-        return Err("Unsloth Studio non e' acceso: aprilo (o usa la modalita' IA) e riprova.".into());
+    let mut list = Vec::new();
+    let mut errors = Vec::new();
+    let mut reached = false;
+    if localai::port_open(localai::STUDIO_PORT) {
+        match localai::Studio::new().and_then(|st| st.models().map_err(localai::clean_err)) {
+            Ok(m) => {
+                reached = true;
+                list.extend(m);
+            }
+            Err(e) => errors.push(e),
+        }
     }
-    let list = studio.models().map_err(localai::clean_err)?;
-    let loaded = studio.loaded().unwrap_or_default();
+    if localai::ollama::running() {
+        match localai::ollama::models() {
+            Ok(m) => {
+                reached = true;
+                list.extend(m);
+            }
+            Err(e) => errors.push(format!("Ollama: {e}")),
+        }
+    }
+    if localai::lmstudio::running() {
+        match localai::lmstudio::models() {
+            Ok(m) => {
+                reached = true;
+                list.extend(m);
+            }
+            Err(e) => errors.push(format!("LM Studio: {e}")),
+        }
+    }
+    if !reached {
+        return Err(if errors.is_empty() {
+            "Nessun programma per modelli locali acceso (Unsloth Studio, Ollama, LM Studio): aprine uno e riprova.".into()
+        } else {
+            errors.join(" ")
+        });
+    }
+    let loaded = all_loaded().into_iter().map(|(_, id)| id).collect();
     let mut c = modes();
-    c.modelli = list;
+    // Si tengono i modelli dei programmi spenti in questo momento.
+    let engines: Vec<String> = list.iter().map(|m| motore(&m.motore).to_string()).collect();
+    c.modelli.retain(|m| !engines.contains(&motore(&m.motore).to_string()));
+    c.modelli.extend(list);
     save_modes(&c)?;
     Ok((c, loaded))
 }
 
+/// Nome normalizzato del programma ("" = Unsloth Studio, per le configurazioni salvate prima).
+fn motore(m: &str) -> &str {
+    if m.is_empty() { "studio" } else { m }
+}
+
+fn motore_label(m: &str) -> &'static str {
+    match motore(m) {
+        "ollama" => "Ollama",
+        "lmstudio" => "LM Studio",
+        _ => "Unsloth Studio",
+    }
+}
+
+/// Modelli caricati in tutti i programmi accesi: (programma, id).
+fn all_loaded() -> Vec<(String, String)> {
+    let mut v = Vec::new();
+    if localai::port_open(localai::STUDIO_PORT) {
+        if let Ok(st) = localai::Studio::new() {
+            v.extend(st.loaded().unwrap_or_default().into_iter().map(|i| ("studio".to_string(), i)));
+        }
+    }
+    if localai::ollama::running() {
+        v.extend(localai::ollama::loaded().into_iter().map(|i| ("ollama".to_string(), i)));
+    }
+    if localai::lmstudio::running() {
+        v.extend(localai::lmstudio::loaded().into_iter().map(|i| ("lmstudio".to_string(), i)));
+    }
+    v
+}
+
+fn unload_engine(engine: &str) -> Result<Vec<String>, String> {
+    match engine {
+        "ollama" => Ok(localai::ollama::unload_all()),
+        "lmstudio" => Ok(localai::lmstudio::unload_all()),
+        _ => localai::Studio::new()?.unload_all().map_err(localai::clean_err),
+    }
+}
+
+/// Programmi e componenti presenti su questo PC: decidono cosa mostrare nella scheda Profili.
+#[derive(Serialize, Clone, Default)]
+pub struct Caps {
+    pub windows: bool,
+    pub nvidia: bool,
+    pub afterburner: bool,
+    pub studio: bool,
+    pub ollama: bool,
+    pub lmstudio: bool,
+    pub supermemory: bool,
+}
+
+pub fn caps() -> Caps {
+    let nvidia = localai::nvidia_present();
+    Caps {
+        windows: cfg!(target_os = "windows"),
+        nvidia,
+        afterburner: mct_core::nvapi::find_ab_profiles().is_some(),
+        studio: localai::studio_installed(),
+        ollama: localai::ollama::installed(),
+        lmstudio: localai::lmstudio::installed(),
+        supermemory: localai::supermemory_installed(),
+    }
+}
+
+/// Copia calcolata una volta (serve al menu della tray, che si ricostruisce spesso).
+pub fn caps_cached() -> Caps {
+    static C: std::sync::OnceLock<Caps> = std::sync::OnceLock::new();
+    C.get_or_init(caps).clone()
+}
+
 /// Sceglie cosa carica la modalita' IA: un preset per nome, oppure un modello di Studio con le
 /// impostazioni salvate nel suo ingranaggio.
-pub fn set_ia_choice(preset: Option<String>, model: Option<String>) -> Result<ModeConfig, String> {
+pub fn set_ia_choice(preset: Option<String>, model: Option<String>, engine: Option<String>) -> Result<ModeConfig, String> {
     let mut c = modes();
     if let Some(name) = preset.filter(|n| !n.is_empty()) {
         let p = c.preset.iter().find(|p| p.nome == name).cloned().ok_or(format!("Configurazione non trovata: {name}"))?;
         c.ia_preset = p.nome;
         c.ia_modello = p.modello;
         c.ia_opzioni = p.opzioni;
+        c.ia_motore = "studio".into();
     } else {
         c.ia_preset.clear();
         c.ia_modello = model.unwrap_or_default().trim().to_string();
         c.ia_opzioni.clear();
+        c.ia_motore = motore(engine.as_deref().unwrap_or("")).to_string();
     }
     save_modes(&c)?;
     Ok(c)
@@ -426,40 +535,96 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
     if cfg.ia_modello.is_empty() {
         return Err("Scegli prima il modello della modalità IA nella scheda Profili.".into());
     }
-    let studio = localai::Studio::new()?;
-    if !studio.reachable() {
-        p("Avvio Unsloth Studio...");
-        start_ai_servers(&p)?;
+    let engine = motore(&cfg.ia_motore).to_string();
+    let label = motore_label(&engine);
+    // 1) il programma che serve il modello
+    match engine.as_str() {
+        "ollama" => {
+            if !localai::ollama::running() {
+                p("Avvio Ollama...");
+                localai::ollama::start()?;
+            }
+        }
+        "lmstudio" => {
+            if !localai::lmstudio::running() {
+                p("Avvio il server di LM Studio...");
+                localai::lmstudio::start()?;
+            }
+        }
+        _ => {
+            let studio = localai::Studio::new()?;
+            if !studio.reachable() {
+                p("Avvio Unsloth Studio...");
+                start_ai_servers(&p)?;
+            }
+        }
     }
-    if !localai::port_open(localai::SUPERMEMORY_PORT) && localai::find_processes(Some("supermemory-server"), &[]).is_empty() {
+    // Supermemory (se c'e' su questo PC) lavora insieme al modello.
+    if localai::supermemory_installed()
+        && !localai::port_open(localai::SUPERMEMORY_PORT)
+        && localai::find_processes(Some("supermemory-server"), &[]).is_empty()
+    {
         p("Avvio Supermemory...");
         if let Err(e) = start_supermemory() {
             avvisi.push(e);
         }
     }
-    p("Leggo i modelli di Unsloth Studio...");
-    let models = studio.models().map_err(localai::clean_err)?;
-    let mut c = modes();
-    c.modelli = models.clone();
-    let _ = save_modes(&c);
-    let Some(model) = models.iter().find(|m| m.path == cfg.ia_modello || m.matches(&cfg.ia_modello)).cloned() else {
-        return Err(format!("Il modello {} non e' piu' installato in Unsloth Studio: scegline un altro nella scheda Profili.", cfg.ia_name()));
+    // 2) il modello e' ancora installato?
+    p(&format!("Leggo i modelli di {label}..."));
+    let models = match engine.as_str() {
+        "ollama" => localai::ollama::models().map_err(localai::clean_err)?,
+        "lmstudio" => localai::lmstudio::models()?,
+        _ => localai::Studio::new()?.models().map_err(localai::clean_err)?,
     };
-    let loaded = studio.loaded().map_err(localai::clean_err)?;
-    if loaded.iter().any(|i| model.matches(i)) {
+    {
+        let mut c = modes();
+        c.modelli.retain(|m| motore(&m.motore) != engine);
+        c.modelli.extend(models.clone());
+        let _ = save_modes(&c);
+    }
+    let Some(model) = models.iter().find(|m| m.path == cfg.ia_modello || m.matches(&cfg.ia_modello)).cloned() else {
+        return Err(format!("Il modello {} non e' piu' installato in {label}: scegline un altro nella scheda Profili.", cfg.ia_name()));
+    };
+    // 3) gia' caricato, oppure altri modelli da togliere prima
+    let loaded = all_loaded();
+    if loaded.iter().any(|(e, i)| *e == engine && (model.matches(i) || *i == model.path)) {
         return Ok((with_notes(format!("{} è già caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true));
     }
     if !loaded.is_empty() {
+        let names: Vec<String> = loaded.iter().map(|(e, i)| format!("{i} ({})", motore_label(e))).collect();
         let q = format!(
-            "In Unsloth Studio è caricato {}.\n\nSostituirlo con {}? (Se qualcuno lo sta usando, per esempio una traduzione in corso, il lavoro si interrompe.)",
-            loaded.join(", "),
+            "È già caricato {}.\n\nSostituirlo con {}? (Se qualcuno lo sta usando, per esempio una traduzione in corso, il lavoro si interrompe.)",
+            names.join(", "),
             model.nome
         );
         if !ui.ask(T_AI, &q) {
             return Ok(("Modalità IA annullata: il modello caricato resta quello di prima.".into(), false));
         }
+        let mut engines: Vec<&str> = loaded.iter().map(|(e, _)| e.as_str()).collect();
+        engines.dedup();
+        for e in engines {
+            // Unsloth Studio sostituisce da solo il modello durante il caricamento.
+            if e == "studio" && engine == "studio" {
+                continue;
+            }
+            p(&format!("Scarico i modelli di {}...", motore_label(e)));
+            if let Err(err) = unload_engine(e) {
+                avvisi.push(err);
+            }
+        }
     }
-    studio.load(&model, &cfg.ia_opzioni, &p).map_err(localai::clean_err)?;
+    // 4) caricamento
+    match engine.as_str() {
+        "ollama" => {
+            p(&format!("Carico {} in Ollama...", model.nome));
+            localai::ollama::load(&model.path).map_err(localai::clean_err)?
+        }
+        "lmstudio" => {
+            p(&format!("Carico {} in LM Studio...", model.nome));
+            localai::lmstudio::load(&model.path)?
+        }
+        _ => localai::Studio::new()?.load(&model, &cfg.ia_opzioni, &p).map_err(localai::clean_err)?,
+    }
     Ok((with_notes(format!("{} caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true))
 }
 
@@ -500,28 +665,32 @@ fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
         }
     }
 
-    // 1) modello caricato in Studio
-    if let Ok(studio) = localai::Studio::new() {
-        if studio.reachable() {
-            p("Scarico il modello da Unsloth Studio...");
-            let loaded = studio.loaded().unwrap_or_default();
-            if !loaded.is_empty() {
-                let cfg = modes();
-                let is_ai = |id: &String| cfg.ia_model().is_some_and(|m| m.matches(id)) || (!cfg.ia_modello.is_empty() && id == &cfg.ia_modello);
-                if !loaded.iter().all(is_ai) {
-                    let q = format!(
-                        "In Unsloth Studio è caricato {}.\n\nScaricarlo? (Se qualcuno lo sta usando, per esempio una traduzione in corso, il lavoro si interrompe.)",
-                        loaded.join(", ")
-                    );
-                    if !ui.ask(T_GAME, &q) {
-                        return Ok(("Modalità gioco annullata: il modello resta caricato.".into(), false));
-                    }
-                }
-                studio.unload_all().map_err(localai::clean_err)?;
-                std::thread::sleep(Duration::from_secs(2));
-                fatto.push("modello scaricato".into());
+    // 1) modelli caricati in Unsloth Studio, Ollama, LM Studio
+    p("Controllo i modelli caricati...");
+    let loaded = all_loaded();
+    if !loaded.is_empty() {
+        let cfg = modes();
+        let is_ai = |(e, id): &(String, String)| {
+            *e == motore(&cfg.ia_motore) && (cfg.ia_model().is_some_and(|m| m.matches(id)) || (!cfg.ia_modello.is_empty() && *id == cfg.ia_modello))
+        };
+        if !loaded.iter().all(is_ai) {
+            let names: Vec<String> = loaded.iter().map(|(e, i)| format!("{i} ({})", motore_label(e))).collect();
+            let q = format!(
+                "È caricato {}.\n\nScaricarlo? (Se qualcuno lo sta usando, per esempio una traduzione in corso, il lavoro si interrompe.)",
+                names.join(", ")
+            );
+            if !ui.ask(T_GAME, &q) {
+                return Ok(("Modalità gioco annullata: il modello resta caricato.".into(), false));
             }
         }
+        let mut engines: Vec<&str> = loaded.iter().map(|(e, _)| e.as_str()).collect();
+        engines.dedup();
+        for e in engines {
+            p(&format!("Scarico i modelli di {}...", motore_label(e)));
+            unload_engine(e)?;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        fatto.push(if loaded.len() == 1 { "modello scaricato".into() } else { format!("{} modelli scaricati", loaded.len()) });
     }
 
     // 2) Supermemory: si chiude solo quando nessun documento e' a meta' (resterebbe bloccato).
@@ -596,7 +765,7 @@ fn wait_port(port: u16, secs: u64) -> bool {
 /// Avvia il server di Unsloth Studio senza finestra e senza modello (come avvio-locale.ps1) e
 /// aspetta che risponda. Se l'app desktop di Studio e' aperta usa gia' la porta e non serve.
 fn start_ai_servers(p: &dyn Fn(&str)) -> Result<(), String> {
-    let exe = user_home().join(r".unsloth\studio\unsloth_studio\Scripts\unsloth.exe");
+    let exe = localai::studio_exe();
     if !exe.is_file() {
         return Err(format!("Unsloth Studio non e' acceso e non trovo il suo programma ({}). Aprilo a mano e riprova.", exe.display()));
     }

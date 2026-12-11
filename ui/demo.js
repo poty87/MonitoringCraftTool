@@ -170,7 +170,8 @@
       { path: "unsloth/Qwen4-35B-A3B-GGUF", nome: "Qwen4-35B-A3B-GGUF", model_id: "unsloth/Qwen4-35B-A3B-GGUF", formato: "gguf" },
       { path: "unsloth/gemma-4-31B-it-GGUF", nome: "gemma-4-31B-it-GGUF", model_id: "unsloth/gemma-4-31B-it-GGUF", formato: "gguf" },
       { path: "unsloth/medgemma-2-26B-A4B-it-GGUF", nome: "medgemma-2-26B-A4B-it-GGUF", model_id: "unsloth/medgemma-2-26B-A4B-it-GGUF", formato: "gguf" },
-      { path: "unsloth/Inkling-2-Mini-GGUF", nome: "Inkling-2-Mini-GGUF", model_id: "unsloth/Inkling-2-Mini-GGUF", formato: "gguf" }],
+      { path: "unsloth/Inkling-2-Mini-GGUF", nome: "Inkling-2-Mini-GGUF", model_id: "unsloth/Inkling-2-Mini-GGUF", formato: "gguf" },
+      { motore: "ollama", path: "llama3.2:3b", nome: "llama3.2:3b", model_id: "llama3.2:3b", formato: "ollama" }],
     preset: [
       { nome: "qwen4-studio", modello: "unsloth/Qwen4-35B-A3B-GGUF", nota: "Predefinito: Hermes, Supermemory, uso diretto.", opzioni: { gguf_variant: "UD-IQ4_XS", max_seq_length: 131072, cache_type_kv: "q8_0", n_parallel: 2, llama_extra_args: ["--fit-target", "768", "--temp", "0.6"] } },
       { nome: "gemma31-traduzioni", modello: "unsloth/gemma-4-31B-it-GGUF", nota: "Traduzioni.", opzioni: { gguf_variant: "IQ4_XS", max_seq_length: 16384, cache_type_kv: "f16", n_parallel: 1, llama_extra_args: ["--spec-draft-n-max", "8"] } }] };
@@ -229,10 +230,11 @@
         case "modes_get": return { ...demoModes, running: null };
         case "modes_models": return { ...demoModes, running: null, loaded: demoModes.attiva === "ia" ? [demoModes.ia_modello] : [] };
         case "modes_import": return { ...demoModes, running: null };
+        case "system_caps": return { windows: true, nvidia: true, afterburner: true, studio: true, ollama: true, lmstudio: false, supermemory: true };
         case "modes_set_ia": {
           const p = demoModes.preset.find((x) => x.nome === a.preset);
           if (p) { demoModes.ia_preset = p.nome; demoModes.ia_modello = p.modello; demoModes.ia_opzioni = { ...p.opzioni }; }
-          else { demoModes.ia_preset = ""; demoModes.ia_modello = a.model ?? ""; demoModes.ia_opzioni = {}; }
+          else { demoModes.ia_preset = ""; demoModes.ia_modello = a.model ?? ""; demoModes.ia_motore = a.engine ?? "studio"; demoModes.ia_opzioni = {}; }
           return { ...demoModes, running: null };
         }
         case "modes_set_gpu_auto": demoModes.gpu_auto = a.enabled; return { ...demoModes, running: null };
@@ -243,12 +245,17 @@
           const base = (mv) => Math.min(2040, 210 + (mv - 450) * 2.6);
           const prof = (topMv, topMhz) => { const pts = []; for (let mv = 450; mv <= 1150; mv += 6.25) { const eff = Math.min(topMhz, topMhz - (topMv - mv) * 3.1); pts.push({ mv, base: base(mv), offset: Math.max(eff, 210) - base(mv) }); } return pts; };
           const p1 = prof(925, 1980), st = prof(875, 1845);
-          return { curve: { gpu: "NVIDIA GeForce RTX 3090", bus: 20, points: st.map((p) => ({ uv: p.mv * 1000, khz: Math.round((p.base + p.offset) * 1000), delta_raw: Math.round(p.offset * 2000) })) },
+          return { curve: { gpu: "NVIDIA GeForce RTX 3090", bus: 20, points: st.map((p) => ({ uv: p.mv * 1000, khz: Math.round((p.base + p.offset) * 1000), delta_raw: Math.round(p.offset * 1000) })) },
             nvml: { gpc_offset_mhz: -300, mem_offset_mhz: 600, power_limit_w: 350, power_default_w: 350, power_min_w: 100, power_max_w: 365 },
             ab_file: "C:\\Program Files (x86)\\MSI Afterburner\\Profiles\\VEN_10DE.cfg", dump: "C:\\ProgramData\\MonitoringCraftTool\\gpu-diagnostica.json",
             ab_profiles: [{ name: "Profile1", power_limit: 100, mem_offset: 600, points: p1, max_mhz: 1980, max_mv: 925 }, { name: "Startup", power_limit: 100, mem_offset: 600, points: st, max_mhz: 1845, max_mv: 875 }] };
         }
         case "gpu_profiles_get": case "gpu_profiles_import": return JSON.parse(JSON.stringify(demoGpu));
+        case "gpu_profile_save": {
+          demoGpu.profili = demoGpu.profili.filter((p) => p.nome !== (a.vecchio ?? a.profilo.nome));
+          demoGpu.profili.push(a.profilo); demoGpu.profili.sort((x, y) => x.nome.localeCompare(y.nome));
+          return JSON.parse(JSON.stringify(demoGpu));
+        }
         case "gpu_profiles_delete": demoGpu.profili = demoGpu.profili.filter((p) => p.nome !== a.nome); return JSON.parse(JSON.stringify(demoGpu));
         case "gpu_profile_apply": demoGpu.attivo = a.nome; return a.nome ? `${a.nome} applicato: 127 punti della curva, limite di potenza 100% (350 W)` : "Curva di fabbrica ripristinata, limite di potenza 100% (350 W)";
         case "mode_apply":

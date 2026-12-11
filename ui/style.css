@@ -294,3 +294,12 @@ details.others[open] > summary { margin-bottom: 10px; }
 #ia-info details { margin-top: 4px; }
 #ia-info summary { cursor: pointer; }
 .prof-msg:empty { display: none; }
+.card[hidden], [hidden] { display: none !important; }
+.gp-editor { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+.gp-editor h3 { margin: 0 0 10px; font-size: 14px; }
+.gp-grid { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 13px; align-items: center; }
+.gp-grid input, .gp-grid select { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; color: var(--text-primary); margin-left: 6px; }
+.gp-grid input[type=number] { width: 80px; }
+.fan-btns.editing .mode-btn { outline: 1px dashed var(--accent); }
+.card.unavailable > :not(.card-head):not(.unavail-note) { opacity: .45; pointer-events: none; }
+.unavail-note { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 4px 0 12px; font-size: 13px; }

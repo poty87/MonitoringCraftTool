@@ -351,10 +351,16 @@ async fn modes_models(app: tauri::AppHandle) -> Result<ModelsOut, String> {
 }
 
 #[tauri::command]
-fn modes_set_ia(preset: Option<String>, model: Option<String>, app: tauri::AppHandle) -> Result<ModesOut, String> {
-    profiles::set_ia_choice(preset, model)?;
+fn modes_set_ia(preset: Option<String>, model: Option<String>, engine: Option<String>, app: tauri::AppHandle) -> Result<ModesOut, String> {
+    profiles::set_ia_choice(preset, model, engine)?;
     refresh_tray_menu(&app);
     Ok(modes_get())
+}
+
+/// Cosa c'e' su questo PC (GPU NVIDIA, Afterburner, programmi per modelli locali).
+#[tauri::command]
+async fn system_caps() -> profiles::Caps {
+    tauri::async_runtime::spawn_blocking(profiles::caps).await.unwrap_or_default()
 }
 
 #[tauri::command]
@@ -559,6 +565,13 @@ fn gpu_profiles_import(app: tauri::AppHandle) -> Result<gpuprof::GpuProfiles, St
 }
 
 #[tauri::command]
+fn gpu_profile_save(profilo: gpuprof::GpuProfile, vecchio: Option<String>, app: tauri::AppHandle) -> Result<gpuprof::GpuProfiles, String> {
+    let c = gpuprof::save_profile(profilo, vecchio)?;
+    refresh_tray_menu(&app);
+    Ok(c)
+}
+
+#[tauri::command]
 fn gpu_profiles_delete(nome: String, app: tauri::AppHandle) -> Result<gpuprof::GpuProfiles, String> {
     let mut c = gpuprof::load();
     c.profili.retain(|p| p.nome != nome);
@@ -638,7 +651,23 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &sep1, &gioco, &ia, &gpu, &gpu_auto, &sep2, &gpu_menu, &fans, &sep3, &quit])?;
+    // Le voci che su questo PC non possono funzionare restano visibili ma spente, con il motivo.
+    let caps = profiles::caps_cached();
+    let ai = caps.studio || caps.ollama || caps.lmstudio;
+    if !ai {
+        gioco.set_enabled(false)?;
+        ia.set_enabled(false)?;
+        ia.set_text("Modalità IA (serve Unsloth Studio, Ollama o LM Studio)")?;
+    }
+    if !caps.nvidia {
+        for i in [&gpu, &gpu_auto] {
+            i.set_enabled(false)?;
+        }
+        gpu.set_text("GPU a frequenze fisse (solo schede NVIDIA)")?;
+        gpu_menu.set_enabled(false)?;
+    }
+    let items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&open, &sep1, &gioco, &ia, &gpu, &gpu_auto, &sep2, &gpu_menu, &fans, &sep3, &quit];
+    let menu = Menu::with_items(app, &items)?;
     if let Some(slot) = app.try_state::<TraySlot>() {
         *slot.0.lock().unwrap() = Some(TrayItems { gpu, gpu_auto });
     }
@@ -987,6 +1016,7 @@ fn main() {
             modes_get,
             modes_set_ia,
             modes_import,
+            system_caps,
             modes_models,
             modes_set_gpu_auto,
             fans_get,
@@ -996,6 +1026,7 @@ fn main() {
             gpu_profiles_get,
             gpu_profiles_import,
             gpu_profiles_delete,
+            gpu_profile_save,
             gpu_profile_apply,
             mode_apply
         ])

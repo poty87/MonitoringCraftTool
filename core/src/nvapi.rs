@@ -36,6 +36,7 @@ const ID_VFP_STATUS: u32 = 0x2153_7AD4; // ClockClientClkVfPointsGetStatus
 const ID_VFP_GET_CONTROL: u32 = 0x23F1_B133; // ClockClientClkVfPointsGetControl
 const ID_VFP_SET_CONTROL: u32 = 0x0733_E009; // ClockClientClkVfPointsSetControl
 const ID_GET_PSTATES20: u32 = 0x6FF8_1213; // NvAPI_GPU_GetPstates20 (pubblica)
+const ID_SET_PSTATES20: u32 = 0x0F4D_AE6B; // NvAPI_GPU_SetPstates20
 
 // NV_GPU_PERF_PSTATES20_INFO_V2 (SDK pubblico di NVAPI)
 const PS20_SIZE: usize = 20 + 16 * PS20_PSTATE + 4 + 4 * 24; // 0x1CF8
@@ -237,6 +238,40 @@ mod imp {
             Ok((core, mem))
         }
 
+        /// Imposta lo scostamento delle memorie nello stato P0 (kHz, lo stesso valore che
+        /// Afterburner salva come MemClkBoost) e lo rilegge.
+        pub fn set_mem_delta(&self, gpu: usize, khz: i32) -> Result<i32, String> {
+            let mut last = String::new();
+            // Prima la struttura V2 (quella che legge GetPstates20), poi la V1 senza la parte finale.
+            for (ver, size) in [(2u32, PS20_SIZE), (1u32, 20 + 16 * PS20_PSTATE)] {
+                let mut b = Buf(vec![0u32; PS20_SIZE.div_ceil(4)]);
+                {
+                    let d = b.bytes_mut();
+                    wr_u32(d, 0, (size as u32) | (ver << 16));
+                    wr_u32(d, 8, 1); // numPstates
+                    wr_u32(d, 12, 1); // numClocks
+                    wr_u32(d, 16, 0); // numBaseVoltages
+                    let po = 20;
+                    wr_u32(d, po, 0); // P0
+                    let co = po + 8;
+                    wr_u32(d, co, 4); // dominio memorie
+                    d[co + 12..co + 16].copy_from_slice(&khz.to_le_bytes());
+                }
+                match self.call(gpu, ID_SET_PSTATES20, &mut b, "SetPstates20") {
+                    Ok(()) => {
+                        let (_, mem) = self.pstate_offsets(gpu)?;
+                        let got = mem.unwrap_or(0);
+                        if got != khz {
+                            return Err(format!("Memorie: scritto {} MHz, il driver riporta {} MHz", khz / 1000, got / 1000));
+                        }
+                        return Ok(got);
+                    }
+                    Err(e) => last = e,
+                }
+            }
+            Err(last)
+        }
+
         /// Applica gli scostamenti indicati per tensione (uV -> kHz); i punti non nominati
         /// vanno a zero. Poi rilegge: se i valori non coincidono rimette la curva di fabbrica.
         pub fn apply_curve(&self, gpu: usize, target: &[(u32, i32)]) -> Result<usize, String> {
@@ -312,6 +347,9 @@ impl NvApi {
         Err("NVAPI disponibile solo su Windows".into())
     }
     pub fn pstate_offsets(&self, _gpu: usize) -> Result<(Option<i32>, Option<i32>), String> {
+        Err("NVAPI disponibile solo su Windows".into())
+    }
+    pub fn set_mem_delta(&self, _gpu: usize, _khz: i32) -> Result<i32, String> {
         Err("NVAPI disponibile solo su Windows".into())
     }
 }
