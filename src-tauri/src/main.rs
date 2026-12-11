@@ -565,6 +565,13 @@ fn gpu_profiles_import(app: tauri::AppHandle) -> Result<gpuprof::GpuProfiles, St
 }
 
 #[tauri::command]
+fn gpu_profile_save(profilo: gpuprof::GpuProfile, vecchio: Option<String>, app: tauri::AppHandle) -> Result<gpuprof::GpuProfiles, String> {
+    let c = gpuprof::save_profile(profilo, vecchio)?;
+    refresh_tray_menu(&app);
+    Ok(c)
+}
+
+#[tauri::command]
 fn gpu_profiles_delete(nome: String, app: tauri::AppHandle) -> Result<gpuprof::GpuProfiles, String> {
     let mut c = gpuprof::load();
     c.profili.retain(|p| p.nome != nome);
@@ -644,23 +651,22 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    // Solo le voci che hanno senso su questo PC.
+    // Le voci che su questo PC non possono funzionare restano visibili ma spente, con il motivo.
     let caps = profiles::caps_cached();
     let ai = caps.studio || caps.ollama || caps.lmstudio;
-    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&open, &sep1];
-    if ai {
-        items.extend([&gioco as &dyn tauri::menu::IsMenuItem<tauri::Wry>, &ia]);
+    if !ai {
+        gioco.set_enabled(false)?;
+        ia.set_enabled(false)?;
+        ia.set_text("Modalità IA (serve Unsloth Studio, Ollama o LM Studio)")?;
     }
-    if caps.nvidia {
-        items.extend([&gpu as &dyn tauri::menu::IsMenuItem<tauri::Wry>, &gpu_auto]);
+    if !caps.nvidia {
+        for i in [&gpu, &gpu_auto] {
+            i.set_enabled(false)?;
+        }
+        gpu.set_text("GPU a frequenze fisse (solo schede NVIDIA)")?;
+        gpu_menu.set_enabled(false)?;
     }
-    if ai || caps.nvidia {
-        items.push(&sep2);
-    }
-    if caps.nvidia {
-        items.push(&gpu_menu);
-    }
-    items.extend([&fans as &dyn tauri::menu::IsMenuItem<tauri::Wry>, &sep3, &quit]);
+    let items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&open, &sep1, &gioco, &ia, &gpu, &gpu_auto, &sep2, &gpu_menu, &fans, &sep3, &quit];
     let menu = Menu::with_items(app, &items)?;
     if let Some(slot) = app.try_state::<TraySlot>() {
         *slot.0.lock().unwrap() = Some(TrayItems { gpu, gpu_auto });
@@ -1020,6 +1026,7 @@ fn main() {
             gpu_profiles_get,
             gpu_profiles_import,
             gpu_profiles_delete,
+            gpu_profile_save,
             gpu_profile_apply,
             mode_apply
         ])

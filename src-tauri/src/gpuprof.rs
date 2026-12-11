@@ -20,7 +20,7 @@ pub struct GpuProfile {
     pub punti: Vec<(f32, f32)>,
     /// Limite di potenza in % del valore di fabbrica.
     pub power_limit: Option<u32>,
-    /// Scostamento delle memorie (MHz, come in Afterburner): per ora solo informativo.
+    /// Scostamento delle memorie (MHz, come in Afterburner).
     pub mem_offset: Option<i32>,
     pub max_mhz: f32,
     pub max_mv: f32,
@@ -53,6 +53,49 @@ pub fn save(c: &GpuProfiles) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     std::fs::write(&f, serde_json::to_string_pretty(c).unwrap_or_default()).map_err(|e| e.to_string())
+}
+
+/// Limite di sicurezza per le memorie (Afterburner arriva a +1500 MHz sulle schede recenti).
+const MEM_MAX_KHZ: i32 = 1_500_000;
+
+/// Salva un profilo creato o modificato nell'app; `vecchio` = nome prima della modifica.
+pub fn save_profile(p: GpuProfile, vecchio: Option<String>) -> Result<GpuProfiles, String> {
+    let nome = p.nome.trim().to_string();
+    if nome.is_empty() {
+        return Err("Dai un nome al profilo.".into());
+    }
+    if p.punti.is_empty() || p.punti.len() > 255 {
+        return Err("La curva del profilo e' vuota o ha troppi punti.".into());
+    }
+    if let Some(bad) = p.punti.iter().find(|(mv, off)| !(400.0..=1300.0).contains(mv) || !(-1000.0..=600.0).contains(off)) {
+        return Err(format!("Punto fuori dai limiti: {} mV, {:+} MHz", bad.0, bad.1));
+    }
+    if let Some(pl) = p.power_limit {
+        if !(40..=115).contains(&pl) {
+            return Err(format!("Limite di potenza fuori scala: {pl}% (da 40 a 115)."));
+        }
+    }
+    if let Some(m) = p.mem_offset {
+        if !(-1000..=MEM_MAX_KHZ / 1000).contains(&m) {
+            return Err(format!("Scostamento delle memorie fuori scala: {m} MHz (da -1000 a +{}).", MEM_MAX_KHZ / 1000));
+        }
+    }
+    let mut c = load();
+    let old = vecchio.unwrap_or_default();
+    if nome != old && c.profili.iter().any(|x| x.nome == nome) {
+        return Err(format!("Esiste gia' un profilo \"{nome}\"."));
+    }
+    let gp = GpuProfile { nome: nome.clone(), ..p };
+    match c.profili.iter_mut().find(|x| x.nome == old && !old.is_empty()) {
+        Some(x) => *x = gp,
+        None => c.profili.push(gp),
+    }
+    if !old.is_empty() && c.attivo == old {
+        c.attivo = nome;
+    }
+    c.profili.sort_by(|a, b| a.nome.cmp(&b.nome));
+    save(&c)?;
+    Ok(c)
 }
 
 /// Importa i profili 1-5 di Afterburner (sostituisce quelli con lo stesso nome).
@@ -93,6 +136,8 @@ struct Request {
     /// (uV, kHz); None = curva di fabbrica
     punti: Option<Vec<(u32, i32)>>,
     power_limit: Option<u32>,
+    /// Scostamento delle memorie in kHz (0 = fabbrica); None = non toccarle.
+    mem_khz: Option<i32>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -119,13 +164,14 @@ pub fn apply(nome: &str) -> Result<String, String> {
     }
     let mut cfg = load();
     let req = if nome.is_empty() {
-        Request { nome: String::new(), punti: None, power_limit: Some(100), ..Default::default() }
+        Request { nome: String::new(), punti: None, power_limit: Some(100), mem_khz: Some(0), ..Default::default() }
     } else {
         let p = cfg.profili.iter().find(|p| p.nome == nome).ok_or_else(|| format!("Profilo GPU \"{nome}\" non trovato"))?;
         Request {
             nome: nome.into(),
             punti: Some(p.punti.iter().map(|(mv, off)| ((mv * 1000.0).round() as u32, (off * 1000.0).round() as i32)).collect()),
             power_limit: p.power_limit,
+            mem_khz: Some(p.mem_offset.unwrap_or(0) * 1000),
             ..Default::default()
         }
     };
@@ -199,6 +245,11 @@ fn apply_now(req: &Request) -> Result<String, String> {
             return Err(format!("Limite di potenza fuori scala: {pl}%"));
         }
     }
+    if let Some(m) = req.mem_khz {
+        if !(-1_000_000..=MEM_MAX_KHZ).contains(&m) {
+            return Err(format!("Scostamento delle memorie fuori scala: {} MHz", m / 1000));
+        }
+    }
     let nv = mct_core::nvapi::NvApi::new()?;
     let mut msg = match &req.punti {
         Some(p) => {
@@ -214,6 +265,12 @@ fn apply_now(req: &Request) -> Result<String, String> {
         match mct_core::nvapi::set_power_limit_pct(pl) {
             Ok(w) => msg.push_str(&format!(", limite di potenza {pl}% ({w:.0} W)")),
             Err(e) => msg.push_str(&format!(", limite di potenza non applicato ({e})")),
+        }
+    }
+    if let Some(m) = req.mem_khz {
+        match nv.set_mem_delta(0, m) {
+            Ok(k) => msg.push_str(&format!(", memorie {:+} MHz", k / 1000)),
+            Err(e) => msg.push_str(&format!(", memorie non applicate ({e})")),
         }
     }
     Ok(msg)

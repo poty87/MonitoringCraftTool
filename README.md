@@ -81,9 +81,13 @@ Requisiti: [Rust](https://rustup.rs), Microsoft C++ Build Tools ("Sviluppo di ap
 
 ## Profili d'uso
 
-La scheda mostra solo quello che ha senso sul PC dove è installata: le funzioni della GPU compaiono con una scheda
-NVIDIA, le modalità con almeno un programma per modelli locali (Unsloth Studio, Ollama o LM Studio), l'import da
-Afterburner solo se Afterburner ha dei profili. Lo stesso vale per il menu dell'icona nella barra di sistema.
+La scheda si adatta al PC dove è installata: le funzioni che lì non possono funzionare restano visibili ma spente,
+con il motivo (le funzioni della GPU servono una scheda NVIDIA; le modalità almeno un programma per modelli locali:
+Unsloth Studio, Ollama o LM Studio). Lo stesso vale per il menu dell'icona nella barra di sistema.
+
+I **profili della GPU** si creano e modificano nell'app (Nuovo profilo / Modifica): frequenza massima e tensione a
+cui raggiungerla (curva piatta oltre quella tensione, come l'undervolt di Afterburner), scostamento delle memorie e
+limite di potenza. Si possono anche importare da Afterburner, che poi non serve più.
 
 La scheda **Profili** (e il menu dell'icona nella barra di sistema) ha tre bottoni:
 
@@ -152,3 +156,8 @@ La chiave privata resta in `%USERPROFILE%\.tauri`: se va persa, le versioni inst
 ## Licenza
 
 MIT. LibreHardwareMonitor è distribuito con la propria licenza (MPL 2.0) e viene scaricato dal suo repository ufficiale.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)
+(richiesta in corso). Dettagli, ruoli e privacy: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md), [PRIVACY.md](PRIVACY.md).

@@ -1014,11 +1014,27 @@ function renderProfiles() {
     </section>
     <section class="card" id="sec-gp"><div class="card-head"><h2>Profili della GPU</h2></div>
       <div class="fan-btns" id="gp-btns"></div>
-      <div class="row-btns"><button id="gp-import">Importa i profili da Afterburner</button><button id="gp-del">Elimina un profilo…</button></div>
+      <div class="row-btns"><button id="gp-new">Nuovo profilo…</button><button id="gp-edit">Modifica un profilo…</button>
+        <button id="gp-import">Importa i profili da Afterburner</button><button id="gp-del">Elimina un profilo…</button></div>
       <div class="prof-msg" id="gp-msg"></div>
-      <p class="help">Ogni profilo applica la curva tensione/frequenza e il limite di potenza salvati in Afterburner (le memorie per ora no).
-        Dopo la scrittura l'app rilegge la curva e, se non coincide, rimette quella di fabbrica. All'avvio di Windows l'app riapplica
-        l'ultimo profilo scelto, come faceva Afterburner: <b>tieni Afterburner chiuso o disinstallalo</b>, altrimenti all'avvio applica il suo.</p>
+      <div class="gp-editor" id="gp-editor" hidden>
+        <h3 id="gp-ed-title">Nuovo profilo</h3>
+        <div class="gp-grid">
+          <label>Nome <input type="text" id="gp-name" maxlength="40"></label>
+          <label>Frequenza massima <input type="number" id="gp-mhz" min="600" max="2400" step="15"> MHz</label>
+          <label>raggiunta a <select id="gp-mv"></select></label>
+          <label>Memorie <input type="number" id="gp-mem" min="-1000" max="1500" step="50"> MHz</label>
+          <label>Limite di potenza <input type="number" id="gp-pl" min="40" max="115" step="1"> %</label>
+        </div>
+        <p class="help">Come l'undervolt di Afterburner: fino alla tensione scelta la curva sale come quella di fabbrica, spostata quanto serve
+          per arrivare alla frequenza massima; da lì in su resta piatta, quindi la GPU non supera mai quella tensione.
+          La curva nuova compare in verde nel grafico qui sotto. Le memorie sono uno scostamento come in Afterburner (+600 = +600 MHz).</p>
+        <div class="row-btns"><button class="primary" id="gp-save">Salva</button><button id="gp-save-apply">Salva e applica</button><button id="gp-cancel">Annulla</button></div>
+        <div class="prof-msg" id="gp-ed-msg"></div>
+      </div>
+      <p class="help">Ogni profilo applica la curva tensione/frequenza, il limite di potenza e lo scostamento delle memorie. Puoi crearli qui
+        o importarli da Afterburner. Dopo la scrittura l'app rilegge la curva e, se non coincide, rimette quella di fabbrica. All'avvio di Windows l'app riapplica
+        l'ultimo profilo scelto: <b>tieni Afterburner chiuso o disinstallalo</b>, altrimenti all'avvio applica il suo.</p>
     </section>
     <section class="card" id="sec-vf"><div class="card-head"><h2>Curva tensione/frequenza della GPU</h2></div>
       <div class="row-btns"><button id="vf-read">Leggi la curva dal driver</button>
@@ -1090,16 +1106,97 @@ async function initGpuProfiles() {
     say(box.classList.contains("deleting") ? "Clicca il profilo da eliminare (di nuovo il bottone per annullare)." : "", true);
   });
   window.gpSay = say;
+  initGpEditor();
+}
+
+// ----- editor dei profili GPU (curva a undervolt, memorie, limite di potenza)
+let gpEdit = null, vfPreview = [];
+function baseCurve() {
+  return (vfInfo?.curve?.points ?? []).map((p) => ({ mv: p.uv / 1000, base: (p.khz - p.delta_raw) / 1000 }));
+}
+function buildCurve(F, V) {
+  const base = baseCurve(); if (!base.length) return null;
+  let at = base.find((p) => Math.abs(p.mv - V) < 1) ?? base.reduce((a, b) => (Math.abs(b.mv - V) < Math.abs(a.mv - V) ? b : a));
+  const shift = F - at.base;
+  return base.map((p) => {
+    const f = p.mv < at.mv ? Math.min(p.base + shift, F) : F;
+    return [p.mv, Math.max(-1000, Math.min(600, Math.round(f - p.base)))];
+  });
+}
+function gpPreview() {
+  const F = +$("gp-mhz").value, V = +$("gp-mv").value;
+  const pts = F > 0 && V > 0 ? buildCurve(F, V) : null;
+  const base = baseCurve();
+  vfPreview = pts ? pts.map(([mv, off], i) => [mv, base[i].base + off]) : [];
+  const m = $("gp-ed-msg");
+  const reach = vfPreview.find((q) => Math.abs(q[0] - V) < 1);
+  if (pts && reach && reach[1] < F - 1) { m.className = "prof-msg bad"; m.textContent = `A ${V} mV si arriva al massimo a ${Math.round(reach[1])} MHz: il driver accetta al massimo +600 MHz rispetto alla curva di fabbrica. Scegli una tensione più alta o una frequenza più bassa.`; }
+  else if (m.classList.contains("bad")) m.textContent = "";
+  drawVf();
+}
+function openGpEditor(prof) {
+  const ed = $("gp-editor");
+  if (!baseCurve().length) { window.gpSay?.("Per creare un profilo serve la curva del driver: premi «Leggi la curva dal driver» più sotto.", false); return; }
+  gpEdit = prof ? prof.nome : "";
+  $("gp-ed-title").textContent = prof ? `Modifica ${prof.nome}` : "Nuovo profilo";
+  $("gp-name").value = prof ? prof.nome : `Profilo ${(gpCfg.profili.length + 1)}`;
+  $("gp-mv").innerHTML = baseCurve().filter((p) => p.mv >= 700 && p.mv <= 1100).map((p) => `<option value="${p.mv}">${p.mv.toFixed(p.mv % 1 ? 2 : 0)} mV</option>`).join("");
+  const near = (v) => [...$("gp-mv").options].reduce((a, o) => (Math.abs(+o.value - v) < Math.abs(+a.value - v) ? o : a), $("gp-mv").options[0]);
+  const mv = prof?.max_mv || 875, mhz = prof?.max_mhz || 1845;
+  $("gp-mv").value = near(mv).value;
+  $("gp-mhz").value = Math.round(mhz);
+  $("gp-mem").value = prof?.mem_offset ?? 0;
+  $("gp-pl").value = prof?.power_limit ?? 100;
+  ed.hidden = false; $("gp-ed-msg").textContent = "";
+  gpPreview();
+  ed.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+function initGpEditor() {
+  $("gp-new").addEventListener("click", () => openGpEditor(null));
+  $("gp-edit").addEventListener("click", () => {
+    const box = $("gp-btns");
+    box.classList.toggle("editing");
+    window.gpSay?.(box.classList.contains("editing") ? "Clicca il profilo da modificare." : "", true);
+  });
+  for (const id of ["gp-mhz", "gp-mv"]) $(id).addEventListener("input", gpPreview);
+  $("gp-cancel").addEventListener("click", () => { $("gp-editor").hidden = true; vfPreview = []; drawVf(); });
+  const save = async (apply) => {
+    const m = $("gp-ed-msg");
+    const F = +$("gp-mhz").value, V = +$("gp-mv").value, pts = buildCurve(F, V);
+    if (!pts) { m.className = "prof-msg bad"; m.textContent = "Curva del driver non disponibile."; return; }
+    const int = (id) => { const v = parseInt($(id).value, 10); return Number.isFinite(v) ? v : null; };
+    const profilo = { nome: $("gp-name").value.trim(), punti: pts, power_limit: int("gp-pl"), mem_offset: int("gp-mem"), max_mhz: F, max_mv: V };
+    try {
+      gpCfg = await api.invoke("gpu_profile_save", { profilo, vecchio: gpEdit || null });
+      renderGpuProfiles();
+      m.className = "prof-msg ok"; m.textContent = `${profilo.nome} salvato.`;
+      gpEdit = profilo.nome;
+      if (apply) {
+        m.textContent = `Applico ${profilo.nome}…`;
+        m.textContent = await api.invoke("gpu_profile_apply", { nome: profilo.nome });
+        gpCfg = await api.invoke("gpu_profiles_get").catch(() => gpCfg);
+        renderGpuProfiles(); vfPreview = []; readVf();
+      }
+    } catch (e) { m.className = "prof-msg bad"; m.textContent = String(e); }
+  };
+  $("gp-save").addEventListener("click", () => save(false));
+  $("gp-save-apply").addEventListener("click", () => save(true));
 }
 function renderGpuProfiles() {
   const box = $("gp-btns"); if (!box) return;
   const items = [{ nome: "", label: "Curva di fabbrica", sub: "" }, ...gpCfg.profili.map((p) => ({ nome: p.nome, label: p.nome,
-    sub: `${Math.round(p.max_mhz)} MHz a ${Math.round(p.max_mv)} mV${p.power_limit ? ` · PL ${p.power_limit}%` : ""}` }))];
+    sub: `${Math.round(p.max_mhz)} MHz a ${Math.round(p.max_mv)} mV${p.power_limit ? ` · PL ${p.power_limit}%` : ""}${p.mem_offset ? ` · mem ${p.mem_offset > 0 ? "+" : ""}${p.mem_offset}` : ""}` }))];
   box.innerHTML = items.map((i) => `<button class="mode-btn small ${gpCfg.attivo === i.nome ? "on" : ""}" data-gp="${esc(i.nome)}"><b>${esc(i.label)}</b>${i.sub ? `<span>${esc(i.sub)}</span>` : ""}</button>`).join("")
     + (gpCfg.profili.length ? "" : `<p class="help">Nessun profilo: premi <b>Importa i profili da Afterburner</b>.</p>`);
   box.querySelectorAll("[data-gp]").forEach((b) => b.addEventListener("click", async () => {
     if (gpBusy) return;
     const nome = b.dataset.gp;
+    if (box.classList.contains("editing")) {
+      box.classList.remove("editing"); window.gpSay?.("", true);
+      const prof = gpCfg.profili.find((p) => p.nome === nome);
+      if (prof) openGpEditor(prof);
+      return;
+    }
     if (box.classList.contains("deleting")) {
       if (!nome) return;
       gpCfg = await api.invoke("gpu_profiles_delete", { nome }); box.classList.remove("deleting"); renderGpuProfiles(); window.gpSay?.(`${nome} eliminato.`, true); return;
@@ -1274,6 +1371,7 @@ function drawVf() {
   const plot = (pts, color, w) => { const p = pts.filter((q) => q[0] >= x0 && q[0] <= x1); if (!p.length) return; ctx.strokeStyle = color; ctx.lineWidth = w; ctx.beginPath(); p.forEach((q, i) => (i ? ctx.lineTo(X(q[0]), Y(q[1])) : ctx.moveTo(X(q[0]), Y(q[1])))); ctx.stroke(); };
   plot(abPts, col("--warning", "#e0a000"), 2);
   plot(cur, col("--accent", "#3b82f6"), 2.5);
+  plot(vfPreview, col("--success", "#22c55e"), 2.5);
   const n = vfInfo.nvml ?? {}, c = vfInfo.curve;
   let maxCur = null; for (const p of cur) if (!maxCur || p[1] > maxCur[1] + 0.5) maxCur = p;
   $("vf-info").innerHTML = [
@@ -1281,6 +1379,7 @@ function drawVf() {
       : `Curva dal driver non leggibile: ${esc(vfInfo.curve_error ?? "?")}`,
     ab ? `<b style="color:${col("--warning", "#e0a000")}">Afterburner</b>: massimo ${Math.round(ab.max_mhz)} MHz a ${Math.round(ab.max_mv)} mV, memorie +${ab.mem_offset ?? 0} MHz, limite di potenza ${ab.power_limit ?? "–"}%.` : "",
     `Regolazioni NVML: core ${n.gpc_offset_mhz ?? "–"} MHz, memorie ${n.mem_offset_mhz ?? "–"} MHz, limite di potenza ${n.power_limit_w ?? "–"} W (fabbrica ${n.power_default_w ?? "–"} W, da ${n.power_min_w ?? "–"} a ${n.power_max_w ?? "–"} W)${n.error ? ` · ${esc(n.error)}` : ""}.`,
+    vfPreview.length ? `<b style="color:${col("--success", "#22c55e")}">Profilo in modifica</b>: massimo ${$("gp-mhz")?.value} MHz a ${$("gp-mv")?.value} mV.` : "",
     vfInfo.dump ? `Copia dei dati: <code>${esc(vfInfo.dump)}</code>` : "",
   ].filter(Boolean).join("<br>");
 }
@@ -1312,6 +1411,7 @@ function updateProfiles(fillInputs) {
   f.className = "prof-msg";
   f.textContent = modeState?.running && modeState?.fase ? modeState.fase : "";
   renderIaPick();
+  view.querySelectorAll(".card.unavailable button, .card.unavailable input, .card.unavailable select").forEach((el) => (el.disabled = true));
 }
 
 let iaLoaded = [], sysCaps = null;
@@ -1320,15 +1420,20 @@ async function applyCaps() {
   if (!sysCaps) sysCaps = await api.invoke("system_caps").catch(() => null);
   if (!sysCaps || activeTab !== "profiles" || !$("sec-modes")) return;
   const c = sysCaps, ai = c.studio || c.ollama || c.lmstudio;
-  $("sec-modes").hidden = !ai;
-  for (const id of ["sec-gpu", "sec-gp", "sec-vf"]) $(id).hidden = !c.nvidia;
-  $("gp-import").hidden = !c.afterburner;
-  $("ia-import").hidden = !modeState?.preset_file;
-  const notes = [];
-  if (!ai) notes.push("<b>Modalità gioco e IA</b>: non ho trovato programmi per modelli locali (Unsloth Studio, Ollama, LM Studio). Installane uno e riapri l'app.");
-  if (!c.nvidia) notes.push("<b>Frequenze fisse, profili e curva della GPU</b>: disponibili solo con una scheda NVIDIA e il suo driver. Temperature, carico e ventole della GPU restano visibili nelle altre schede.");
-  $("sec-nocaps").hidden = !notes.length;
-  $("caps-info").innerHTML = notes.join("<br>");
+  // Le funzioni restano visibili ma spente, con la spiegazione di cosa serve per attivarle.
+  const off = (id, why) => {
+    const sec = $(id); if (!sec) return;
+    sec.classList.toggle("unavailable", !!why);
+    sec.querySelector(".unavail-note")?.remove();
+    sec.querySelectorAll("button, input, select").forEach((el) => { if (why) el.disabled = true; });
+    if (why) sec.querySelector(".card-head").insertAdjacentHTML("afterend", `<div class="unavail-note">${why}</div>`);
+  };
+  off("sec-modes", ai ? "" : "Per usare le modalità serve un programma per i modelli locali: <b>Unsloth Studio</b>, <b>Ollama</b> o <b>LM Studio</b>. Installane uno e riapri l'app: le modalità si attivano da sole.");
+  const nv = c.nvidia ? "" : "Disponibile solo con schede video <b>NVIDIA</b>.";
+  for (const id of ["sec-gpu", "sec-gp", "sec-vf"]) off(id, nv);
+  if (c.nvidia && !c.afterburner) { $("gp-import").disabled = true; $("gp-import").title = "MSI Afterburner non è installato o non ha profili salvati"; }
+  if (!modeState?.preset_file) $("ia-import").hidden = true;
+  $("sec-nocaps").hidden = true;
 }
 /// Rilegge da Studio modelli installati e caricati (silenzioso se Studio e' spento).
 async function refreshIaModels(loud) {
