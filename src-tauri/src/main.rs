@@ -823,10 +823,31 @@ fn autostart_set(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
     Ok(autostart_enabled(&app))
 }
 
+fn run_gpu_task(action: String) -> i32 {
+    if !matches!(action.as_str(), "GpuFissa" | "GpuAuto") {
+        return 2;
+    }
+    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else { return 1 };
+    let script = dir.join("scripts").join("profili.ps1");
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]).arg(&script).args(["-Action", &action]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    if cmd.spawn().is_ok() { 0 } else { 1 }
+}
+
 fn main() {
     // Modalita' con privilegi, avviata dall'attivita' pianificata: applica il profilo GPU ed esce.
     if std::env::args().any(|a| a == "--gpu-apply") {
         std::process::exit(gpuprof::run_elevated());
+    }
+    // Attivita' pianificate GpuFissa/GpuAuto: lancia profili.ps1 senza finestra ed esce subito
+    // (la sorveglianza di GpuFissa resta nello script e non deve vedere questo processo).
+    if let Some(i) = std::env::args().position(|a| a == "--gpu-task") {
+        std::process::exit(run_gpu_task(std::env::args().nth(i + 1).unwrap_or_default()));
     }
     let app = tauri::Builder::default()
         // Una sola istanza: riaprendo il programma si mostra la finestra gia' aperta.

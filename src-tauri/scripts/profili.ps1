@@ -116,9 +116,18 @@ function Register-Tasks {
 
     $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest   # gruppo Users
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Parallel
+    $instDir = Split-Path $PSScriptRoot -Parent
+    $exe = Get-ChildItem -Path $instDir -Filter *.exe -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
     foreach ($a in $Actions) {
-        $arg = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -Action $a"
-        $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
+        # Le attivita' le avvia il programma stesso (--gpu-task), che lancia lo script senza finestra:
+        # powershell.exe avviato da un'attivita' mostrava per un attimo una finestra blu.
+        if ($exe) {
+            $act = New-ScheduledTaskAction -Execute $exe.FullName -Argument "--gpu-task $a" -WorkingDirectory $instDir
+        } else {
+            $arg = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -Action $a"
+            $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
+        }
         Register-ScheduledTask -TaskName ($TaskPrefix + $a) -Action $act -Principal $principal -Settings $settings -Force | Out-Null
         # Chiunque puo' avviare l'attivita' (lettura + esecuzione), senza poterla modificare.
         try {
@@ -130,9 +139,6 @@ function Register-Tasks {
         } catch { Log "Permessi attivita' ${a}: $($_.Exception.Message)" }
     }
     # Profili GPU (curva tensione/frequenza): li applica il programma stesso con --gpu-apply.
-    $instDir = Split-Path $PSScriptRoot -Parent
-    $exe = Get-ChildItem -Path $instDir -Filter *.exe -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
     if ($exe) {
         $act = New-ScheduledTaskAction -Execute $exe.FullName -Argument '--gpu-apply' -WorkingDirectory $instDir
         $gs = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Queue
