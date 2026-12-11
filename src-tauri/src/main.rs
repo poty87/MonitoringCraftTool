@@ -907,7 +907,10 @@ fn main() {
             app.manage(AppState { settings, engine: engine.clone(), interval_ms: interval_ms.clone(), info, log_dir });
 
             let handle = app.handle().clone();
-            let mut checked_lhm = false;
+            // LHM all'avvio: se non risponde si prova ad accenderlo, fino a 3 volte a 20 s di distanza
+            // (dopo un riavvio del PC il sistema puo' essere ancora lento).
+            let mut lhm_tries = 0u32;
+            let mut lhm_next = Instant::now();
             std::thread::spawn(move || loop {
                 let started = Instant::now();
                 {
@@ -958,10 +961,13 @@ fn main() {
                             }
                         }
                     }
-                    if !checked_lhm {
-                        checked_lhm = true;
+                    if lhm_tries < 3 && Instant::now() >= lhm_next {
                         let lhm_ok = sample.sources.iter().any(|s| s.name == "LibreHardwareMonitor" && s.ok);
-                        if !lhm_ok && lhm::info().installed {
+                        if lhm_ok || !lhm::info().installed {
+                            lhm_tries = 3;
+                        } else {
+                            lhm_tries += 1;
+                            lhm_next = Instant::now() + Duration::from_secs(20);
                             if let Ok(script) = lhm_script(&handle) {
                                 let _ = lhm::start(&script);
                             }

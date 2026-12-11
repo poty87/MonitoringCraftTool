@@ -26,10 +26,19 @@ $TaskName = 'MonitoringCraftTool LibreHardwareMonitor'
 $WebUrl = 'http://127.0.0.1:8085/data.json'
 
 function Log([string]$m) {
-    New-Item -ItemType Directory -Force -Path $Root | Out-Null
+    New-Item -ItemType Directory -Force -Path $Root -ErrorAction SilentlyContinue | Out-Null
     $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $m"
     Write-Host $line
-    Add-Content -Path $LogFile -Value $line -Encoding UTF8
+    # Senza privilegi (modalita' Start) il log in ProgramData puo' non essere scrivibile:
+    # si scrive nella cartella dell'utente, senza mai interrompere lo script.
+    try { Add-Content -Path $LogFile -Value $line -Encoding UTF8 -ErrorAction Stop }
+    catch {
+        try {
+            $u = Join-Path $env:LOCALAPPDATA 'MonitoringCraftTool'
+            New-Item -ItemType Directory -Force -Path $u | Out-Null
+            Add-Content -Path (Join-Path $u 'setup-lhm.log') -Value $line -Encoding UTF8 -ErrorAction Stop
+        } catch { }
+    }
 }
 function Test-Admin {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -176,6 +185,15 @@ function Register-LhmTask([string]$exePath) {
     $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest   # gruppo Users
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+    # L'app gira senza privilegi: deve poter avviare l'attivita' (lettura + esecuzione, non modifica).
+    # Senza questo, dopo un riavvio del PC l'app non riusciva ad accendere LHM.
+    try {
+        $svc = New-Object -ComObject 'Schedule.Service'
+        $svc.Connect()
+        $t = $svc.GetFolder('\').GetTask($TaskName)
+        $sd = $t.GetSecurityDescriptor(0xF)
+        if ($sd -notmatch '\(A;;GRGX;;;AU\)') { $t.SetSecurityDescriptor($sd + '(A;;GRGX;;;AU)', 0) }
+    } catch { Log "Permessi dell'attivita': $($_.Exception.Message)" }
     Log "Attivita' pianificata creata: $TaskName"
 }
 
