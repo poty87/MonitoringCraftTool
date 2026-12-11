@@ -55,6 +55,25 @@ pub fn save(c: &GpuProfiles) -> Result<(), String> {
     std::fs::write(&f, serde_json::to_string_pretty(c).unwrap_or_default()).map_err(|e| e.to_string())
 }
 
+/// Curva di fabbrica (uV, kHz) letta con tutti gli scostamenti a zero: serve all'editor, perche'
+/// con un profilo attivo il driver riporta la curva "effettiva" (appiattita) e non quella di base.
+fn factory_file() -> PathBuf {
+    shared_dir().join("curva-fabbrica.json")
+}
+
+pub fn factory_curve() -> Option<Vec<(u32, u32)>> {
+    std::fs::read_to_string(factory_file()).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
+pub fn save_factory_curve(c: &mct_core::nvapi::VfCurve) {
+    if c.points.is_empty() || c.points.iter().any(|p| p.delta_raw != 0) {
+        return;
+    }
+    let v: Vec<(u32, u32)> = c.points.iter().map(|p| (p.uv, p.khz)).collect();
+    let _ = std::fs::create_dir_all(shared_dir());
+    let _ = std::fs::write(factory_file(), serde_json::to_string(&v).unwrap_or_default());
+}
+
 /// Limite di sicurezza per le memorie (Afterburner arriva a +1500 MHz sulle schede recenti).
 const MEM_MAX_KHZ: i32 = 1_500_000;
 
@@ -257,6 +276,11 @@ fn apply_now(req: &Request) -> Result<String, String> {
         Ok(k) => format!(", memorie {:+} MHz", k / 1000),
         Err(e) => format!(", memorie non applicate ({e})"),
     });
+    // Curva di fabbrica: scostamenti a zero, lettura (salvata per l'editor), poi il profilo.
+    nv.write_deltas(0, None)?;
+    if let Ok(c) = nv.read_curve(0) {
+        save_factory_curve(&c);
+    }
     let mut msg = match &req.punti {
         Some(p) => {
             let n = nv.apply_curve(0, p)?;

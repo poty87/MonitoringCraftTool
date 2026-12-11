@@ -519,6 +519,8 @@ struct GpuCurveInfo {
     nvml: mct_core::nvapi::NvmlTuning,
     ab_file: Option<String>,
     ab_profiles: Vec<mct_core::nvapi::AbProfile>,
+    /// Curva di fabbrica (uV, kHz), base per l'editor dei profili.
+    factory: Option<Vec<(u32, u32)>>,
     dump: Option<String>,
 }
 
@@ -533,7 +535,11 @@ async fn gpu_curve_info() -> GpuCurveInfo {
             Some((p, txt)) => (Some(p.to_string_lossy().into_owned()), mct_core::nvapi::parse_ab_profiles(&txt)),
             None => (None, vec![]),
         };
-        let mut info = GpuCurveInfo { curve, curve_error, nvml: mct_core::nvapi::nvml_tuning(), ab_file, ab_profiles, dump: None };
+        if let Some(c) = &curve {
+            gpuprof::save_factory_curve(c);
+        }
+        let factory = gpuprof::factory_curve();
+        let mut info = GpuCurveInfo { curve, curve_error, nvml: mct_core::nvapi::nvml_tuning(), ab_file, ab_profiles, factory, dump: None };
         // Copia su file per l'analisi (curva letta dal driver + profili di Afterburner).
         let dir = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("MonitoringCraftTool");
         let file = dir.join("gpu-diagnostica.json");
@@ -547,7 +553,7 @@ async fn gpu_curve_info() -> GpuCurveInfo {
         info
     })
     .await
-    .unwrap_or(GpuCurveInfo { curve: None, curve_error: Some("errore interno".into()), nvml: Default::default(), ab_file: None, ab_profiles: vec![], dump: None })
+    .unwrap_or(GpuCurveInfo { curve: None, curve_error: Some("errore interno".into()), nvml: Default::default(), ab_file: None, ab_profiles: vec![], factory: None, dump: None })
 }
 
 // ----- profili GPU (curva + limite di potenza)
