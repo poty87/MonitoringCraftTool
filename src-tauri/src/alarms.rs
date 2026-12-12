@@ -38,7 +38,6 @@ pub struct AlarmStatus {
 struct State {
     active: bool,
     since: Option<i64>,
-    snoozed_until: Option<(Instant, i64)>,
     last_notify: Option<Instant>,
 }
 
@@ -52,20 +51,24 @@ pub struct Fire {
 pub struct Alarms {
     rules: Vec<AlarmRule>,
     state: HashMap<String, State>,
+    /// Posticipi per regola, tenuti a parte dallo stato: se il valore rientra e poi supera di
+    /// nuovo la soglia durante il posticipo, l'allarme resta in silenzio fino alla scadenza.
+    snoozed: HashMap<String, (Instant, i64)>,
 }
 
 impl Alarms {
     pub fn set_rules(&mut self, rules: Vec<AlarmRule>) {
         self.state.retain(|id, _| rules.iter().any(|r| &r.id == id));
+        self.snoozed.retain(|id, _| rules.iter().any(|r| &r.id == id));
         self.rules = rules;
     }
 
     /// Posticipa un allarme (o tutti, con `id` = None) di `minutes` minuti.
     pub fn snooze(&mut self, id: Option<&str>, minutes: u64, now_ms: i64) {
         let until = (Instant::now() + Duration::from_secs(minutes * 60), now_ms + minutes as i64 * 60_000);
-        for (k, st) in self.state.iter_mut() {
+        for (k, st) in self.state.iter() {
             if id.is_none_or(|i| i == k) && st.active {
-                st.snoozed_until = Some(until);
+                self.snoozed.insert(k.clone(), until);
             }
         }
     }
@@ -91,15 +94,15 @@ impl Alarms {
                 st.active = true;
                 st.since = Some(now_ms);
                 st.last_notify = None;
-                st.snoozed_until = None;
             } else if st.active && off {
                 *st = State::default();
             }
-            if st.snoozed_until.is_some_and(|(t, _)| now >= t) {
-                st.snoozed_until = None;
+            if self.snoozed.get(&r.id).is_some_and(|(t, _)| now >= *t) {
+                self.snoozed.remove(&r.id);
                 st.last_notify = None; // finito il posticipo, avvisa di nuovo subito
             }
-            if st.active && st.snoozed_until.is_none() && st.last_notify.is_none_or(|t| now.duration_since(t) >= REPEAT) {
+            let snoozed = self.snoozed.get(&r.id).map(|(_, ms)| *ms);
+            if st.active && snoozed.is_none() && st.last_notify.is_none_or(|t| now.duration_since(t) >= REPEAT) {
                 st.last_notify = Some(now);
                 let verb = if r.op == "<" { "sotto" } else { "sopra" };
                 fire.push(Fire {
@@ -113,7 +116,7 @@ impl Alarms {
             out.push(AlarmStatus {
                 id: r.id.clone(),
                 active: st.active,
-                snoozed_until: st.snoozed_until.map(|(_, ms)| ms),
+                snoozed_until: snoozed,
                 since: st.since,
             });
         }
@@ -147,7 +150,21 @@ mod tests {
         let (s, _) = a.check(5, |_| Some(79.0));
         assert!(s[0].active);
         let (s, _) = a.check(6, |_| Some(78.0));
-        assert!(!s[0].active && s[0].snoozed_until.is_none());
+        assert!(!s[0].active);
+        // se torna sopra la soglia durante il posticipo resta in silenzio
+        let (s, f) = a.check(7, |_| Some(90.0));
+        assert!(s[0].active && s[0].snoozed_until.is_some() && f.is_empty());
+    }
+
+    #[test]
+    fn snooze_expires_and_notifies_again() {
+        let mut a = Alarms::default();
+        a.set_rules(vec![rule(">", 80.0)]);
+        a.check(0, |_| Some(90.0));
+        // posticipo gia' scaduto (0 minuti): la notifica riparte subito
+        a.snooze(Some("t"), 0, 1);
+        let (s, f) = a.check(2, |_| Some(90.0));
+        assert!(s[0].active && s[0].snoozed_until.is_none() && f.len() == 1);
     }
 
     #[test]
