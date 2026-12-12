@@ -183,7 +183,7 @@ async function refreshCatalog() {
     hwById = new Map(catalog.hardware.map((h) => [h.id, h]));
     syncAlarms();   // etichette delle notifiche con i nomi dei sensori
     buildNav();
-    renderView();
+    refreshView();  // ricostruisce la vista solo se i sensori che mostra sono cambiati
   } finally {
     loadingCatalog = false;
   }
@@ -198,7 +198,7 @@ async function onSample(s) {
   const lhmChanged = last && lhmOk(last) !== lhmOk(s);
   last = s;
   logError = s.log_error;
-  if (lhmChanged && TABS.find((t) => t.id === activeTab)?.kind) renderView();
+  if (lhmChanged || pendingRender) refreshView();
   appendSample(s);
   updateView();
   updateAlarms(s.alarms);
@@ -238,6 +238,37 @@ function renderSources(list) {
 }
 
 // ------------------------------------------------------------------ viste
+// Il catalogo dei sensori cambia spesso (un modello LLM che inizia a rispondere, un sensore che
+// per un attimo non da' valore...). Ricostruire la vista a ogni cambio chiudeva menu e finestre
+// aperti: ora la vista si ricostruisce solo se cambia quello che mostra, e mai mentre la si usa.
+let renderedSig = null, pendingRender = false;
+function viewSig() {
+  const tab = TABS.find((t) => t.id === activeTab) ?? TABS[0];
+  const sens = (m) => m ? `${m.id}|${m.name}|${m.category}|${m.unit}` : "";
+  if (tab.id === "dashboard") return JSON.stringify(pins.map((p) => { const m = metaById.get(p.id); return [sens(m), m && hwById.get(m.hw)?.name]; }));
+  if (tab.kind) {
+    const lhmOk = !!last?.sources?.find((s) => s.name === "LibreHardwareMonitor")?.ok;
+    return JSON.stringify([lhmOk, hwOfKind(tab.kind).map((h) => [h.id, h.name, sensorsOf(h.id).map(sens)])]);
+  }
+  return "";  // registrazione, profili, impostazioni: non dipendono dall'elenco dei sensori
+}
+/** L'utente sta usando la vista: un campo o un menu a tendina attivo, un menu del riquadro aperto. */
+function userBusy() {
+  const a = document.activeElement;
+  if (a && a !== document.body && view.contains(a) && a.matches("input, select, textarea")) return true;
+  return colorOpen >= 0 || alarmOpen >= 0 || !!view.querySelector(".tile.dragging");
+}
+function refreshView() {
+  const tab = TABS.find((t) => t.id === activeTab) ?? TABS[0];
+  if (userBusy()) { pendingRender = true; return; }
+  pendingRender = false;
+  if (tab.id === "log") { const c = $("log-count"); if (c) c.textContent = `${catalog.sensors.length} sensori`; return; }
+  if (tab.id === "profiles") { refreshFanEditor(); return; }
+  if (viewSig() === renderedSig) return;
+  const y = view.scrollTop;
+  renderView();
+  view.scrollTop = y;
+}
 let netCells = [];          // celle del riepilogo schede di rete: { el, id }
 function renderView() {
   cells = new Map();
@@ -252,6 +283,8 @@ function renderView() {
   else renderKind(tab.kind);
   ensureSeries([...watchedIds()]).then(updateView);
   updateView();
+  renderedSig = viewSig();
+  pendingRender = false;
 }
 
 function updateView() {
@@ -768,7 +801,7 @@ function renderLog() {
         o va in schermata blu, il file resta leggibile e si perdono al massimo gli ultimi secondi.
         Lo storico dei grafici in memoria copre l'ultima ora anche senza registrazione.</p>
     </section>
-    <section class="card"><div class="card-head"><h2>Cosa viene registrato</h2><span class="spacer"></span><span class="src">${catalog.sensors.length} sensori</span></div>
+    <section class="card"><div class="card-head"><h2>Cosa viene registrato</h2><span class="spacer"></span><span class="src" id="log-count">${catalog.sensors.length} sensori</span></div>
       <p class="help">Vengono registrati <b>sempre tutti i sensori</b> di tutte le schede, non solo quelli della dashboard,
         più i processi che in quel momento usano più CPU. Se durante la registrazione compaiono nuovi sensori
         (per esempio carichi un modello LLM) la registrazione prosegue in un nuovo file <code>_parte2</code> che li comprende.</p>
@@ -1397,6 +1430,12 @@ async function initFans() {
     catch (e) { say(String(e), false); }
   });
 }
+// Elenco ventole ricostruito solo se cambiano le ventole o le temperature disponibili.
+let fanSig = "";
+function refreshFanEditor() {
+  const sig = JSON.stringify([fanControls().map((m) => m.id), tempSensors().map((m) => m.id)]);
+  if (sig !== fanSig) renderFanEditor();
+}
 function renderFanButtons() {
   const box = $("fan-btns"); if (!box) return;
   const items = [{ nome: "", label: "Automatiche (BIOS)" }, ...fanCfg.profili.map((p) => ({ nome: p.nome, label: p.nome }))];
@@ -1409,6 +1448,7 @@ function renderFanButtons() {
 function renderFanEditor() {
   const sel = $("fan-prof"); if (!sel) return;
   sel.innerHTML = fanCfg.profili.map((p) => `<option ${p.nome === fanEdit ? "selected" : ""}>${esc(p.nome)}</option>`).join("") || "<option disabled selected>nessun profilo</option>";
+  fanSig = JSON.stringify([fanControls().map((m) => m.id), tempSensors().map((m) => m.id)]);
   const prof = fanCfg.profili.find((p) => p.nome === fanEdit);
   const list = $("fan-list");
   ["fan-ren", "fan-del", "fan-save"].forEach((id) => ($(id).disabled = !prof));

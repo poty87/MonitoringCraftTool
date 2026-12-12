@@ -154,8 +154,8 @@
         const v = values[sensors.findIndex((x) => x.id === r.id)];
         const st = alarmState.get(r.id) ?? {};
         const on = r.op === ">" ? v >= r.value : v <= r.value;
-        if (on && !st.active) Object.assign(st, { active: true, since: t, snoozed_until: null });
-        if (!on) Object.assign(st, { active: false, since: null, snoozed_until: null });
+        if (on && !st.active) Object.assign(st, { active: true, since: t });
+        if (!on) Object.assign(st, { active: false, since: null });
         if (st.snoozed_until && st.snoozed_until < t) st.snoozed_until = null;
         alarmState.set(r.id, st);
         return { id: r.id, active: !!st.active, snoozed_until: st.snoozed_until ?? null, since: st.since ?? null };
