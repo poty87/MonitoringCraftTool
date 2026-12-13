@@ -3,6 +3,8 @@
 App desktop per Windows che riunisce in un unico programma, leggero e ordinato,
 tutto ciò che oggi richiede Gestione attività, MSI Afterburner e HWiNFO.
 
+[⬇ Download](https://github.com/poty87/MonitoringCraftTool/releases/latest) · [☕ Offrimi un caffè](https://buymeacoffee.com/poty87) · [PayPal](https://paypal.me/poty87)
+
 - **Schede per componente**: CPU, GPU, Memoria, Scheda madre, Archiviazione, Rete, LLM.
   In ogni scheda i sensori sono divisi per categoria: temperature, tensioni, frequenze,
   carico, consumi, correnti, ventole, dati, velocità…, con valore attuale, minimo e massimo.
@@ -152,6 +154,11 @@ in `%APPDATA%\com.monitoringcrafttool.app\settings.json`, con i backup nella sot
 (`TAURI_SIGNING_PRIVATE_KEY` e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) e scrive la chiave pubblica in
 `chiave-pubblica-aggiornamenti.txt`, da copiare in `plugins.updater.pubkey` di `src-tauri/tauri.conf.json`.
 La chiave privata resta in `%USERPROFILE%\.tauri`: se va persa, le versioni installate non si aggiornano più da sole.
+
+## Sostieni il progetto
+
+MonitoringCraftTool è gratuita e lo resterà: niente abbonamenti, pubblicità o account. Se ti è utile e vuoi aiutarmi a dedicarci
+più tempo, puoi [offrirmi un caffè](https://buymeacoffee.com/poty87) o fare una donazione con [PayPal](https://paypal.me/poty87). Grazie! ☕
 
 ## Licenza
 
