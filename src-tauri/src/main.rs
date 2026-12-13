@@ -176,6 +176,22 @@ fn open_log_folder(state: tauri::State<'_, AppState>) -> Result<(), String> {
     std::process::Command::new(cmd).arg(&state.log_dir).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Apre un link di donazione nel browser predefinito (mai nella finestra dell'app).
+/// Accetta solo i link noti, cosi' l'interfaccia non puo' aprire indirizzi qualsiasi.
+#[tauri::command]
+fn open_donation(target: String) -> Result<(), String> {
+    let url = match target.as_str() {
+        "coffee" => "https://buymeacoffee.com/poty87",
+        "paypal" => "https://paypal.me/poty87",
+        _ => return Err("link sconosciuto".into()),
+    };
+    #[cfg(target_os = "windows")]
+    let cmd = "explorer";
+    #[cfg(not(target_os = "windows"))]
+    let cmd = "xdg-open";
+    std::process::Command::new(cmd).arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn settings_load(state: tauri::State<'_, AppState>) -> Option<String> {
     state.settings.load()
@@ -1075,6 +1091,7 @@ fn main() {
             stop_log,
             log_folder,
             open_log_folder,
+            open_donation,
             lhm_info,
             lhm_install,
             lhm_start,

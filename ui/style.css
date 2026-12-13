@@ -68,7 +68,13 @@ nav button svg { width: 16px; height: 16px; flex: none; }
 nav button .count { margin-left: auto; font-size: 11px; color: var(--text-secondary); }
 nav button.active { background: var(--surface-3); color: var(--text-primary); font-weight: 600; }
 nav hr { border: 0; border-top: 1px solid var(--border); margin: 6px 4px; }
-.sources { margin-top: auto; padding: 12px 16px; font-size: 11px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 4px; }
+.donate { margin: auto 12px 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); font-size: 11px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 8px; }
+.donate-btns { display: flex; gap: 6px; }
+.donate-btn { flex: 1; padding: 5px 6px; border-radius: 6px; font-size: 12px; font-weight: 600; border: 1px solid transparent; cursor: pointer; }
+.donate-btn.coffee { background: #ffdd00; color: #1a1a1a; }
+.donate-btn.paypal { background: #0070ba; color: #fff; }
+.donate-btn:hover { filter: brightness(1.08); }
+.sources { padding: 12px 16px; font-size: 11px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 4px; }
 .sources div { display: flex; gap: 6px; align-items: baseline; }
 .sources i { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-secondary); }
 .sources i.ok { background: var(--good); }

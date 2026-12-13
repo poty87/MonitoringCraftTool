@@ -1838,6 +1838,14 @@ function drawChart(canvas, id) {
 // ------------------------------------------------------------------ controlli e avvio
 const themeSaved = store.get("mct-theme", null);
 if (themeSaved) document.documentElement.dataset.theme = themeSaved;
+// Link di donazione: si aprono nel browser predefinito, mai dentro la finestra dell'app.
+const DONATE_URLS = { coffee: "https://buymeacoffee.com/poty87", paypal: "https://paypal.me/poty87" };
+document.querySelectorAll("[data-donate]").forEach((b) => b.addEventListener("click", () => {
+  const t = b.dataset.donate;
+  if (window.__TAURI__) api.invoke("open_donation", { target: t }).catch(() => {});
+  else window.open(DONATE_URLS[t], "_blank", "noopener");
+}));
+
 $("theme").addEventListener("click", () => {
   const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
   document.documentElement.dataset.theme = next;
