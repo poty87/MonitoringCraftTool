@@ -4,16 +4,44 @@
 
 use crate::{kind, slug, Collect, SourceStatus};
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_URL: &str = "http://127.0.0.1:8085/data.json";
 
+/// Tempo massimo per una risposta di LHM. Con CPU/GPU sature (es. un LLM al lavoro) LHM
+/// puo' metterci anche un paio di secondi a preparare data.json: non e' un distacco.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Per quanto si continua a mostrare l'ultima lettura buona se LHM tarda o salta una risposta.
+/// Solo oltre questo tempo LHM viene considerato scollegato.
+const GRACE: Duration = Duration::from_secs(15);
+/// Attesa massima della primissima lettura, per non partire con "non attivo" per niente.
+const FIRST_WAIT: Duration = Duration::from_millis(1500);
+
+#[derive(Default)]
+struct Shared {
+    /// Ultimo albero letto e quando e' arrivato.
+    latest: Option<(Instant, Arc<Value>)>,
+    /// Ultimo errore (vuoto se l'ultima lettura e' andata bene).
+    error: String,
+    /// Durata dell'ultima lettura riuscita.
+    last_ms: u128,
+}
+
+/// La lettura di data.json avviene in un thread a parte: un LHM lento non blocca il
+/// campionamento delle altre fonti e non viene scambiato per un LHM spento.
 pub struct LhmSource {
     url: String,
     http: ureq::Agent,
-    retry_at: Option<Instant>,
+    shared: Arc<Mutex<Shared>>,
+    busy: Arc<AtomicBool>,
+    tx: Sender<()>,
+    started: Instant,
+    first_done: bool,
     ok: bool,
-    last_error: String,
+    note: String,
 }
 
 impl Default for LhmSource {
@@ -24,21 +52,51 @@ impl Default for LhmSource {
 
 impl LhmSource {
     pub fn new() -> Self {
+        let url = DEFAULT_URL.to_string();
+        let http: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(READ_TIMEOUT)).build().into();
+        let shared = Arc::new(Mutex::new(Shared { error: "Non ancora contattato".into(), ..Default::default() }));
+        let busy = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<()>();
+        {
+            let (http, url, shared, busy) = (http.clone(), url.clone(), shared.clone(), busy.clone());
+            let _ = std::thread::Builder::new().name("lhm-reader".into()).spawn(move || {
+                while rx.recv().is_ok() {
+                    let t = Instant::now();
+                    let res = http
+                        .get(&url)
+                        .call()
+                        .map_err(|e| e.to_string())
+                        .and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()))
+                        .and_then(|b| serde_json::from_str::<Value>(&b).map_err(|e| e.to_string()));
+                    if let Ok(mut s) = shared.lock() {
+                        match res {
+                            Ok(tree) => {
+                                s.latest = Some((Instant::now(), Arc::new(tree)));
+                                s.error.clear();
+                                s.last_ms = t.elapsed().as_millis();
+                            }
+                            Err(e) => s.error = e,
+                        }
+                    }
+                    busy.store(false, Ordering::Release);
+                }
+            });
+        }
         Self {
-            url: DEFAULT_URL.into(),
-            http: ureq::Agent::config_builder().timeout_global(Some(Duration::from_millis(500))).build().into(),
-            retry_at: None,
+            url,
+            http,
+            shared,
+            busy,
+            tx,
+            started: Instant::now(),
+            first_done: false,
             ok: false,
-            last_error: "Non ancora contattato".into(),
+            note: "Non ancora contattato".into(),
         }
     }
 
     pub fn status(&self) -> SourceStatus {
-        SourceStatus {
-            name: "LibreHardwareMonitor".into(),
-            ok: self.ok,
-            note: if self.ok { "Collegato: tensioni, frequenze, temperature, ventole".into() } else { self.last_error.clone() },
-        }
+        SourceStatus { name: "LibreHardwareMonitor".into(), ok: self.ok, note: self.note.clone() }
     }
 
     /// Imposta una ventola controllabile (id del catalogo, "lhm:/...") a una percentuale,
@@ -63,21 +121,46 @@ impl LhmSource {
         Ok(())
     }
 
-    pub fn collect(&mut self, c: &mut Collect) {
-        if self.retry_at.is_some_and(|t| Instant::now() < t) {
-            return;
+    /// Chiede una nuova lettura al thread, se non ce n'e' gia' una in corso.
+    fn request(&self) {
+        if !self.busy.swap(true, Ordering::AcqRel) && self.tx.send(()).is_err() {
+            self.busy.store(false, Ordering::Release);
         }
-        let body = self.http.get(&self.url).call().map_err(|e| e.to_string()).and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()));
-        match body.and_then(|b| serde_json::from_str::<Value>(&b).map_err(|e| e.to_string())) {
-            Ok(tree) => {
+    }
+
+    pub fn collect(&mut self, c: &mut Collect) {
+        self.request();
+        if !self.first_done {
+            // Solo all'avvio: si aspetta un attimo la prima risposta.
+            while self.busy.load(Ordering::Acquire) && self.started.elapsed() < FIRST_WAIT {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            self.first_done = true;
+        }
+        let (latest, error, last_ms) = match self.shared.lock() {
+            Ok(s) => (s.latest.clone(), s.error.clone(), s.last_ms),
+            Err(_) => (None, "errore interno".into(), 0),
+        };
+        match latest {
+            Some((at, tree)) if at.elapsed() <= GRACE => {
                 self.ok = true;
-                self.retry_at = None;
+                let age = at.elapsed().as_secs();
+                self.note = if age >= 3 {
+                    format!("Collegato, risponde lentamente (ultima lettura {age} s fa)")
+                } else if last_ms >= 1000 {
+                    format!("Collegato, risposta lenta ({:.1} s)", last_ms as f64 / 1000.0)
+                } else {
+                    "Collegato: tensioni, frequenze, temperature, ventole".into()
+                };
                 parse(&tree, c);
             }
-            Err(_) => {
+            Some((at, _)) => {
                 self.ok = false;
-                self.last_error = "Non attivo: avvia LibreHardwareMonitor con il Remote Web Server".into();
-                self.retry_at = Some(Instant::now() + Duration::from_secs(5));
+                self.note = format!("Non risponde da {} s ({error})", at.elapsed().as_secs());
+            }
+            None => {
+                self.ok = false;
+                self.note = "Non attivo: avvia LibreHardwareMonitor con il Remote Web Server".into();
             }
         }
     }

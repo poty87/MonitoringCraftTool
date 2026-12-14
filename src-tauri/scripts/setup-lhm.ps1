@@ -183,7 +183,9 @@ function Register-LhmTask([string]$exePath) {
     # Nessun avvio automatico all'accesso: LHM lo avvia l'app quando parte (e lo chiude quando
     # esce). L'attivita' serve solo per avviarlo con i privilegi necessari senza chiedere ogni volta l'UAC.
     $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest   # gruppo Users
-    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+    # Priorita' 3 (sopra il normale): il predefinito delle attivita' e' 7 (sotto il normale) e con
+    # un LLM che satura la CPU LHM restava indietro, il suo web server non rispondeva in tempo.
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -Priority 3
     Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     # L'app gira senza privilegi: deve poter avviare l'attivita' (lettura + esecuzione, non modifica).
     # Senza questo, dopo un riavvio del PC l'app non riusciva ad accendere LHM.
