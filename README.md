@@ -27,12 +27,13 @@ tutto ciò che oggi richiede Gestione attività, MSI Afterburner e HWiNFO.
   backup automatiche (le ultime 5) ripristinabili dalla scheda *Impostazioni*, più esporta/importa su file.
 - **Aggiornamenti dall'app**: all'avvio l'app controlla se su GitHub c'è una versione nuova e la installa
   con un clic. I pacchetti sono firmati e l'app rifiuta quelli non firmati con la chiave del progetto.
-- **Scheda LLM**: modelli caricati in Ollama, LM Studio o llama.cpp, con memoria occupata in VRAM e RAM,
+- **Scheda LLM**: modelli caricati in Ollama, LM Studio, llama.cpp o Strata, con memoria occupata in VRAM e RAM,
   contesto, quantizzazione e consumo del processo. Per llama.cpp l'app trova da sola ogni `llama-server`
   in esecuzione (anche quelli avviati da Unsloth Studio o da agent) e mostra per l'ultima richiesta:
   contesto usato/totale, token del prompt con velocità di lettura, token generati con velocità media.
   Prompt e velocità di lettura richiedono che `llama-server` sia avviato con `--metrics`; senza, l'app stima
-  token generati e velocità dall'avanzamento degli slot.
+  token generati e velocità dall'avanzamento degli slot. Per **Strata** (anche quello che Unsloth Studio avvia
+  su una porta a caso) trova il server, ne legge la chiave e mostra gli stessi dati più le bozze MTP accettate.
 
 ## Installazione
 
@@ -98,11 +99,14 @@ La pagina **Regolazioni** ha tre schede: **Overclock GPU** (profili, curva, freq
   nella scheda. L'elenco dei modelli installati arriva da Studio; si può scegliere un modello (con le impostazioni
   salvate nel suo ingranaggio) oppure una configurazione importata da `profiles.json` di local-llm (quantizzazione,
   contesto, cache KV, argomenti di llama.cpp). Se è caricato un altro modello chiede prima di sostituirlo.
+  Se nell'ingranaggio di Studio il modello usa il motore **Strata** (o la configurazione ha `"engine": "strata"`),
+  viene caricato con Strata: valgono variante e contesto, non le opzioni di llama.cpp.
   Serve la chiave API di Studio nella variabile utente `UNSLOTH_API_KEY`. Si possono scegliere anche i modelli di
   **Ollama** (avviato con `ollama serve` se è spento) e di **LM Studio** (caricati con il suo comando `lms`).
 - **Modalità gioco**: aspetta che Supermemory finisca di salvare (massimo 10 minuti, poi chiede), scarica i modelli da Studio, Ollama e LM Studio
   (chiede se non è quello della modalità IA), chiude Supermemory e il server di Studio senza finestra (non l'app
-  desktop di Studio) e riporta la GPU alle frequenze automatiche; alla fine dice quanta VRAM ha liberato.
+  desktop di Studio), ferma Strata se è rimasto acceso (il suo server parte staccato da Studio)
+  e riporta la GPU alle frequenze automatiche; alla fine dice quanta VRAM ha liberato.
 - **GPU a frequenze fisse** blocca core e memorie della GPU NVIDIA con `nvidia-smi` (valori impostabili, ad
   esempio 1965 / 9751 MHz): con llama.cpp la scrittura dei token è circa il 30% più veloce. Il blocco viene tolto
   da solo se l'app si chiude o va in crash, e sparisce al riavvio di Windows.

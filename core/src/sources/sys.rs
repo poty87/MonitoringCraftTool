@@ -181,6 +181,11 @@ impl SysSource {
         (cpu, mem, names)
     }
 
+    /// Nome di un processo.
+    pub fn process_name(&self, pid: u32) -> Option<String> {
+        Some(self.sys.as_ref()?.process(sysinfo::Pid::from_u32(pid))?.name().to_string_lossy().into_owned())
+    }
+
     /// CPU (% del totale) e RAM di un processo.
     pub fn process_stats(&self, pid: u32) -> (f32, u64) {
         let Some(s) = self.sys.as_ref() else { return (0.0, 0) };
@@ -207,6 +212,102 @@ impl SysSource {
         out.dedup_by_key(|x| x.3);
         out
     }
+}
+
+/// Server di Strata (motore di inferenza, anche quello che Unsloth Studio installa e avvia da se').
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StrataServer {
+    pub pid: u32,
+    pub host: String,
+    pub port: u16,
+    pub key: Option<String>,
+    /// Avviato da Unsloth Studio (percorso dentro .unsloth\studio\engines)
+    pub studio: bool,
+}
+
+impl SysSource {
+    /// Server HTTP di Strata in esecuzione (il processo python `serve.server --engine strata`).
+    pub fn strata_servers(&self) -> Vec<StrataServer> {
+        let Some(s) = self.sys.as_ref() else { return vec![] };
+        let mut out: Vec<StrataServer> = Vec::new();
+        for (pid, p) in s.processes() {
+            let args: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            if let Some(srv) = strata_server_from_args(pid.as_u32(), &args) {
+                out.push(srv);
+            }
+        }
+        out.sort_by_key(|x| x.port);
+        out.dedup_by_key(|x| x.port);
+        out
+    }
+
+    /// Processi del motore di Strata (strata.exe, strata-vision.exe): pid.
+    pub fn strata_engine_pids(&self) -> Vec<u32> {
+        let Some(s) = self.sys.as_ref() else { return vec![] };
+        s.processes()
+            .iter()
+            .filter(|(_, p)| is_strata_engine_name(&p.name().to_string_lossy()))
+            .map(|(pid, _)| pid.as_u32())
+            .collect()
+    }
+}
+
+/// strata.exe / strata-vision.exe (il motore vero e proprio, figlio del server python).
+pub fn is_strata_engine_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    let n = n.trim_end_matches(".exe");
+    n == "strata" || n.starts_with("strata-")
+}
+
+/// Riconosce il server di Strata dalla riga di comando: `python -m serve.server --engine strata ...`
+/// (o `serve\server.py`), e ne ricava porta e chiave API.
+pub fn strata_server_from_args(pid: u32, args: &[String]) -> Option<StrataServer> {
+    let low: Vec<String> = args.iter().map(|a| a.to_lowercase().replace('\\', "/")).collect();
+    let is_server = low.iter().any(|a| a == "serve.server" || a.ends_with("serve/server.py"));
+    let engine = low.iter().position(|a| a == "--engine").and_then(|i| low.get(i + 1)).is_some_and(|e| e == "strata")
+        || low.iter().any(|a| a == "--engine=strata");
+    if !is_server || !engine {
+        return None;
+    }
+    let (host, port) = parse_server_args(args);
+    Some(StrataServer {
+        pid,
+        host,
+        port,
+        key: strata_api_key(args),
+        studio: low.iter().any(|a| a.contains("/.unsloth/studio/")),
+    })
+}
+
+/// Chiave API di un server di Strata: la scrive `strata launch` nelle scelte del lancio
+/// (`<nome>.choices.json`, campo "key") accanto alla configurazione passata con --config;
+/// in alternativa "api_key" nella configurazione stessa o la variabile STRATA_API_KEY.
+pub fn strata_api_key(args: &[String]) -> Option<String> {
+    let read = |p: &std::path::Path, field: &str| -> Option<String> {
+        let t = std::fs::read_to_string(p).ok()?;
+        let v: serde_json::Value = serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()?;
+        v.get(field).and_then(|k| k.as_str()).map(str::trim).filter(|k| !k.is_empty()).map(String::from)
+    };
+    let config = args
+        .iter()
+        .enumerate()
+        .find_map(|(i, a)| match a.split_once('=') {
+            Some(("--config", v)) => Some(v.to_string()),
+            _ if a == "--config" => args.get(i + 1).cloned(),
+            _ => None,
+        })
+        .map(|c| std::path::PathBuf::from(c.trim_matches('"')));
+    if let Some(cfg) = config {
+        if let Some(stem) = cfg.file_stem().and_then(|s| s.to_str()) {
+            if let Some(k) = read(&cfg.with_file_name(format!("{stem}.choices.json")), "key") {
+                return Some(k);
+            }
+        }
+        if let Some(k) = read(&cfg, "api_key") {
+            return Some(k);
+        }
+    }
+    std::env::var("STRATA_API_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
 }
 
 /// Estrae --host e --port dagli argomenti di llama-server (predefiniti 127.0.0.1:8080).
@@ -278,5 +379,28 @@ mod tests {
         assert_eq!(super::server_api_key(&a(&["llama-server", "--port", "64660", "--api-key-file", f.to_str().unwrap()])), Some("segreta".into()));
         std::fs::remove_file(f).ok();
         assert_eq!(super::server_api_key(&a(&["llama-server"])), None);
+    }
+
+    #[test]
+    fn strata_server() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let dir = std::env::temp_dir().join(format!("mct_strata_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("ud-iq4_xs-128k.json");
+        std::fs::write(&cfg, "{}").unwrap();
+        std::fs::write(dir.join("ud-iq4_xs-128k.choices.json"), r#"{"port": 56360, "key": "abc123"}"#).unwrap();
+        let args = a(&[
+            r"C:\Users\x\.unsloth\studio\engines\strata\env-1\share\strata\terminal\current\python\python.exe",
+            "-m", "serve.server", "--engine", "strata", "--config", cfg.to_str().unwrap(), "--host", "127.0.0.1", "--port", "56360",
+        ]);
+        let s = super::strata_server_from_args(7, &args).unwrap();
+        assert_eq!((s.port, s.key.as_deref(), s.studio), (56360, Some("abc123"), true));
+        assert!(super::strata_server_from_args(7, &a(&["python.exe", "-m", "serve.server", "--engine", "vllm"])).is_none());
+        assert!(super::strata_server_from_args(7, &a(&["llama-server", "--port", "8080"])).is_none());
+        let bat = a(&["python.exe", r"D:\s\serve\server.py", "--engine", "strata", "--port", "8080"]);
+        assert_eq!(super::strata_server_from_args(1, &bat).map(|s| (s.port, s.studio)), Some((8080, false)));
+        assert!(super::is_strata_engine_name("strata.exe") && super::is_strata_engine_name("strata-vision.exe"));
+        assert!(!super::is_strata_engine_name("stratagem.exe"));
+        std::fs::remove_dir_all(dir).ok();
     }
 }

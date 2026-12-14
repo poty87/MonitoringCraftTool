@@ -1,4 +1,4 @@
-//! IA locale: Unsloth Studio (modelli GGUF serviti da llama.cpp) e Supermemory.
+//! IA locale: Unsloth Studio (modelli GGUF serviti da llama.cpp o da Strata) e Supermemory.
 //!
 //! Sostituisce gli script delle modalita' (local_llm.py, modalita-ai.ps1, modalita-gioco.ps1):
 //! elenca i modelli installati in Studio, carica quello scelto con le impostazioni salvate
@@ -227,26 +227,24 @@ impl Studio {
             b.insert(k.clone(), v.clone());
         }
         let ov = self.overrides();
-        let want = [norm(&m.path), norm(&m.model_id)];
-        let saved = ov.iter().filter(|(k, _)| {
-            let repo = norm(k.split(':').next().unwrap_or(""));
-            !repo.is_empty() && want.contains(&repo)
-        });
-        let mut variant = None;
-        let mut extra = None;
-        for (k, v) in saved {
-            if let Some((_, q)) = k.split_once(':') {
-                if !q.is_empty() && variant.is_none() {
-                    variant = Some(q.to_string());
-                }
-            }
-            if extra.is_none() {
-                extra = v.get("llama_extra_args").cloned();
-            }
+        let asked = b.get("gguf_variant").and_then(|v| v.as_str()).map(String::from);
+        let saved = saved_settings(&ov, m, asked.as_deref());
+        let variant = saved.as_ref().and_then(|(k, _)| k.split_once(':').map(|(_, q)| q.to_string())).filter(|q| !q.is_empty());
+        let saved = saved.map(|(_, v)| v).unwrap_or_default();
+        // Motore: quello scritto nella configurazione, altrimenti quello salvato nell'ingranaggio di Studio.
+        let engine = engine_of(b, &saved);
+        if engine != "auto" {
+            // Strata (o un altro motore gestito da Studio): le opzioni di llama.cpp non valgono e
+            // Studio le rifiuterebbe o le ignorerebbe. Restano modello, variante, contesto e visione.
+            b.retain(|k, _| MANAGED_KEEP.contains(&k.as_str()));
+            b.insert("engine".into(), json!(engine));
+        } else if saved.get("engine").and_then(|e| e.as_str()).is_some_and(|e| !e.is_empty() && e != "auto") {
+            // La configurazione vuole llama.cpp ma in Studio e' salvato un altro motore: lo si dice esplicitamente.
+            b.insert("engine".into(), json!("auto"));
         }
-        // Studio riporta gli argomenti extra del caricamento precedente sul successivo: si mandano sempre.
-        if !b.contains_key("llama_extra_args") {
-            b.insert("llama_extra_args".into(), extra.unwrap_or_else(|| json!([])));
+        if engine == "auto" && !b.contains_key("llama_extra_args") {
+            // Studio riporta gli argomenti extra del caricamento precedente sul successivo: si mandano sempre.
+            b.insert("llama_extra_args".into(), saved.get("llama_extra_args").cloned().unwrap_or_else(|| json!([])));
         }
         if !b.contains_key("gguf_variant") {
             if let Some(v) = variant {
@@ -254,7 +252,8 @@ impl Studio {
             }
         }
         b.insert("force_reload".into(), json!(true));
-        progress(&format!("Carico {}...", m.nome));
+        let con = if engine == "auto" { String::new() } else { format!(" con {}", engine_label(&engine)) };
+        progress(&format!("Carico {}{con}...", m.nome));
         if let Err(e) = self.call("POST", "/v1/load", Some(&body), true) {
             // Durante il caricamento Studio puo' chiudere la connessione: si controlla l'avanzamento.
             if !e.starts_with("connessione:") {
@@ -263,7 +262,9 @@ impl Studio {
             std::thread::sleep(Duration::from_secs(3));
         }
         let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(600) {
+        // Strata la prima volta scarica motore e modello (decine di GB): si aspetta di piu'.
+        let limit = Duration::from_secs(if engine == "auto" { 600 } else { 3600 });
+        while t.elapsed() < limit {
             let phase = self
                 .call("GET", "/v1/load-progress", None, false)
                 .ok()
@@ -272,7 +273,7 @@ impl Studio {
             if ["", "idle", "done", "ready", "loaded", "complete"].contains(&phase.as_str()) {
                 break;
             }
-            progress(&format!("Carico {} ({phase})...", m.nome));
+            progress(&format!("Carico {}{con} ({phase})...", m.nome));
             std::thread::sleep(Duration::from_secs(1));
         }
         let ids = self.loaded()?;
@@ -281,6 +282,31 @@ impl Studio {
         } else {
             Ok(())
         }
+    }
+
+    /// Motori diversi da llama.cpp salvati negli ingranaggi di Studio: "repo:variante" -> motore.
+    pub fn saved_engines(&self) -> std::collections::BTreeMap<String, String> {
+        self.overrides()
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let e = v.get("engine")?.as_str()?.trim().to_lowercase();
+                (!e.is_empty() && e != "auto").then_some((k, e))
+            })
+            .collect()
+    }
+
+    /// Motore del modello caricato ora ("auto" = llama.cpp di Studio, "strata", "vllm"...).
+    pub fn active_engine(&self) -> Option<String> {
+        let st = self.call("GET", "/v1/status", None, false).ok()?;
+        st.get("engine").and_then(|e| e.as_str()).map(|e| if e.is_empty() { "auto".to_string() } else { e.to_lowercase() })
+    }
+
+    /// Motore con cui la modalita' IA carichera' il modello (per mostrarlo e per i controlli).
+    pub fn engine_for(&self, m: &StudioModel, opzioni: &Map<String, Value>) -> String {
+        let ov = self.overrides();
+        let asked = opzioni.get("gguf_variant").and_then(|v| v.as_str());
+        let saved = saved_settings(&ov, m, asked).map(|(_, v)| v).unwrap_or_default();
+        engine_of(opzioni, &saved)
     }
 
     /// Scarica tutti i modelli caricati; ritorna quelli scaricati.
@@ -298,6 +324,119 @@ impl Studio {
             }
         }
         Ok(ids)
+    }
+}
+
+/// Opzioni di /v1/load che valgono anche per i motori gestiti da Studio (Strata, vLLM, SGLang).
+const MANAGED_KEEP: [&str; 7] = ["model_path", "force_cancel_active", "use_saved_settings", "gguf_variant", "max_seq_length", "disable_vision", "gpu_ids"];
+
+/// Impostazioni salvate nell'ingranaggio di Studio per questo modello: la riga della variante
+/// chiesta (chiave "repo:variante"), altrimenti la prima del modello.
+fn saved_settings(ov: &Map<String, Value>, m: &StudioModel, variant: Option<&str>) -> Option<(String, Map<String, Value>)> {
+    let want = [norm(&m.path), norm(&m.model_id)];
+    let rows: Vec<(&String, &Value)> = ov
+        .iter()
+        .filter(|(k, _)| {
+            let repo = norm(k.split(':').next().unwrap_or(""));
+            !repo.is_empty() && want.contains(&repo)
+        })
+        .collect();
+    let pick = variant
+        .and_then(|v| rows.iter().find(|(k, _)| k.split_once(':').is_some_and(|(_, q)| norm(q) == norm(v))))
+        .or_else(|| if variant.is_some() { rows.iter().find(|(k, _)| !k.contains(':')) } else { rows.first() })?;
+    Some((pick.0.clone(), pick.1.as_object().cloned().unwrap_or_default()))
+}
+
+/// Motore scelto: "engine" della configurazione, poi quello salvato in Studio; "auto" = llama.cpp.
+fn engine_of(opzioni: &Map<String, Value>, saved: &Map<String, Value>) -> String {
+    [opzioni.get("engine"), saved.get("engine")]
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.as_str())
+        .map(|e| e.trim().to_lowercase())
+        .find(|e| !e.is_empty())
+        .unwrap_or_else(|| "auto".into())
+}
+
+/// Nome da mostrare di un motore di Studio.
+pub fn engine_label(e: &str) -> String {
+    match e {
+        "" | "auto" => "llama.cpp".into(),
+        "strata" => "Strata".into(),
+        "vllm" => "vLLM".into(),
+        "sglang" => "SGLang".into(),
+        o => o.to_string(),
+    }
+}
+
+// ----- Strata
+
+/// Strata: motore di inferenza (server python `serve.server --engine strata` + strata.exe).
+/// Di solito lo installa e lo avvia Unsloth Studio (cartella .unsloth\studio\engines\strata) su
+/// una porta a caso; si puo' anche usare da solo con `strata launch` (porta 8080).
+pub mod strata {
+    use super::*;
+
+    /// Strata installato: da Unsloth Studio o da solo (%LOCALAPPDATA%\Strata).
+    pub fn installed() -> bool {
+        home().join(".unsloth").join("studio").join("engines").join("strata").join("active.json").is_file()
+            || local_appdata().join("Strata").is_dir()
+    }
+
+    /// Server di Strata in esecuzione: (pid, porta, avviato da Studio).
+    pub fn servers() -> Vec<(u32, u16, bool)> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let Ok(mut sys) = System::new() else { return Vec::new() };
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
+        let mut out: Vec<(u32, u16, bool)> = sys
+            .processes()
+            .iter()
+            .filter_map(|(pid, p)| {
+                let args: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+                crate::sources::sys::strata_server_from_args(pid.as_u32(), &args).map(|s| (s.pid, s.port, s.studio))
+            })
+            .collect();
+        out.sort_by_key(|s| s.1);
+        out
+    }
+
+    /// Processi del motore (strata.exe, strata-vision.exe).
+    pub fn engine_pids() -> Vec<u32> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+        let Ok(mut sys) = System::new() else { return Vec::new() };
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        sys.processes()
+            .iter()
+            .filter(|(_, p)| crate::sources::sys::is_strata_engine_name(&p.name().to_string_lossy()))
+            .map(|(pid, _)| pid.as_u32())
+            .collect()
+    }
+
+    pub fn running() -> bool {
+        !servers().is_empty() || !engine_pids().is_empty()
+    }
+
+    /// Modello servito da un server di Strata (da /health, che non chiede la chiave).
+    pub fn model(port: u16) -> Option<String> {
+        let v = http_json("GET", &format!("http://127.0.0.1:{port}/health"), None, 5).ok()?;
+        if v.get("service").and_then(|s| s.as_str()) != Some("strata") || v.get("loaded").and_then(|l| l.as_bool()) == Some(false) {
+            return None;
+        }
+        v.get("model").and_then(|m| m.as_str()).map(String::from)
+    }
+
+    /// Ferma ogni server e motore di Strata (libera la VRAM); ritorna quanti processi ha chiuso.
+    pub fn stop_all() -> usize {
+        let mut n = 0;
+        for (pid, _, _) in servers() {
+            n += kill_tree(pid) as usize;
+        }
+        // Il server chiude i suoi figli; quelli rimasti (lancio interrotto, Studio chiuso a meta') si chiudono qui.
+        std::thread::sleep(Duration::from_secs(1));
+        for pid in engine_pids() {
+            n += kill_tree(pid) as usize;
+        }
+        n
     }
 }
 
@@ -620,5 +759,25 @@ mod tests {
         assert!(m.matches("Qwen4-30B-A3B-GGUF"));
         assert!(!m.matches("unsloth/gemma-4-12b-GGUF"));
         assert!(!m.matches(""));
+    }
+
+    #[test]
+    fn studio_engine() {
+        let m = StudioModel { path: "unsloth/Qwen4-35B-A3B-GGUF".into(), model_id: "unsloth/Qwen4-35B-A3B-GGUF".into(), ..Default::default() };
+        let ov: Map<String, Value> = serde_json::from_str(
+            r#"{"unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL": {"llama_extra_args": ["--threads", "8"]},
+                "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS": {"engine": "strata", "llama_extra_args": ["--fit-target", "768"]},
+                "unsloth/gemma-4-31B-it-GGUF:IQ4_XS": {"engine": "vllm"}}"#,
+        )
+        .unwrap();
+        let none = Map::new();
+        let row = |v: Option<&str>| saved_settings(&ov, &m, v).map(|(_, r)| r).unwrap_or_default();
+        assert_eq!(engine_of(&none, &row(Some("UD-IQ4_XS"))), "strata");
+        assert_eq!(engine_of(&none, &row(Some("UD-Q4_K_XL"))), "auto");
+        assert_eq!(engine_of(&none, &row(Some("Q8_0"))), "auto");
+        let mut opz = Map::new();
+        opz.insert("engine".into(), json!("Strata"));
+        assert_eq!(engine_of(&opz, &row(Some("UD-Q4_K_XL"))), "strata");
+        assert_eq!(engine_label("auto"), "llama.cpp");
     }
 }
