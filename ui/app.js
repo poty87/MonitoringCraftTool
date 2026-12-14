@@ -495,7 +495,8 @@ function updateLlm() {
       · <b>llama.cpp</b>: trova da sola ogni <code>llama-server</code> in esecuzione e la sua porta, compresi quelli avviati da Unsloth Studio e da altri programmi.
         Avvialo con <code>--metrics</code> per avere anche token del prompt e velocità di lettura.<br>
       · <b>Ollama</b> su <code>${ep("Ollama")}</code> (basta che Ollama sia aperto)<br>
-      · <b>LM Studio</b> su <code>${ep("LM Studio")}</code> (scheda Developer → avvia il server)</div>`;
+      · <b>LM Studio</b> su <code>${ep("LM Studio")}</code> (scheda Developer → avvia il server)<br>
+      · <b>Strata</b>: trova da sola il suo server, anche quello che Unsloth Studio avvia su una porta a caso, e ne legge la chiave.</div>`;
     return;
   }
   const GB = 1024 ** 3;
@@ -1032,8 +1033,10 @@ function renderProfiles() {
       <p class="help">La modalità IA accende, se è spento, il programma del modello scelto (Unsloth Studio senza finestra, Ollama o il server di LM Studio)
         e Supermemory se è installato, poi carica il modello. Un modello di Unsloth Studio usa le impostazioni salvate nel suo ingranaggio; una configurazione
         (importata da profiles.json di local-llm) aggiunge le sue: quantizzazione, contesto, cache KV, argomenti di llama.cpp. Se è caricato un altro modello chiede prima di sostituirlo.
+        Se nell'ingranaggio di Studio il motore è <b>Strata</b> (o la configurazione ha <code>"engine": "strata"</code>), il modello viene caricato con Strata:
+        valgono variante e contesto, le opzioni di llama.cpp vengono lasciate da parte.
         La modalità gioco aspetta che Supermemory finisca di salvare, scarica i modelli da tutti i programmi (chiede se non è quello della modalità IA),
-        chiude Supermemory e il server di Studio senza finestra (non l'app di Studio, se è aperta) e riporta la GPU in automatico.</p>
+        chiude Supermemory e il server di Studio senza finestra (non l'app di Studio, se è aperta), ferma Strata se è rimasto acceso e riporta la GPU in automatico.</p>
     </section>
     <section class="card" id="sec-forget"><div class="card-head"><h2>Dimentica chat</h2></div>
       <p class="help">Le chat di Hermes e di Claude salvate in Supermemory, dalla più recente. Scegli quelle da far dimenticare:
@@ -1054,7 +1057,7 @@ function renderProfiles() {
         </div>
       </div>
       <label class="chk"><input type="checkbox" id="gpu-auto"> Automatico: frequenze fisse solo mentre un LLM lavora</label>
-      <p class="help">Con l'automatico attivo l'app blocca le frequenze appena un llama-server (Unsloth Studio, PCA, DCR...)
+      <p class="help">Con l'automatico attivo l'app blocca le frequenze appena un llama-server (Unsloth Studio, PCA, DCR...) o Strata
         inizia a elaborare una richiesta o a usare la GPU, e le sblocca 20 secondi dopo che ha finito. Non tocca un blocco messo a mano.</p>
       <p class="help">Durante la generazione dei token il driver NVIDIA tiene la GPU in risparmio energetico (core e memorie bassi):
         bloccando le frequenze la scrittura con llama.cpp è circa il 30% più veloce. A vuoto però la scheda consuma molto di più,
@@ -1693,8 +1696,14 @@ function renderIaPick() {
   if (document.activeElement !== sel) { sel.innerHTML = html; sel.value = cur; }
   const p = presets.find((x) => x.nome === modeState.ia_preset);
   const o = modeState.ia_opzioni ?? {};
-  const opts = [o.gguf_variant, o.max_seq_length ? `contesto ${Math.round(o.max_seq_length / 1024)}k` : "", o.cache_type_kv ? `KV ${o.cache_type_kv}` : "",
-    o.n_parallel ? `${o.n_parallel} corsie` : "", (o.llama_extra_args ?? []).length ? `llama.cpp: ${o.llama_extra_args.join(" ")}` : ""].filter(Boolean).join(" · ");
+  // Motore di Studio: "engine" della configurazione, altrimenti quello dell'ingranaggio (repo:variante).
+  const motori = modeState.studio_motori ?? {}, mid = String(modeState.ia_modello).toLowerCase();
+  const savedEng = Object.entries(motori).find(([k]) => o.gguf_variant ? k.toLowerCase() === `${mid}:${String(o.gguf_variant).toLowerCase()}` : k.toLowerCase().startsWith(`${mid}:`))?.[1];
+  const studioEng = curEng === "studio" ? String(o.engine || savedEng || "").toLowerCase() : "";
+  const managed = studioEng && studioEng !== "auto";
+  const opts = [managed ? `motore ${studioEng === "strata" ? "Strata" : studioEng}` : "", o.gguf_variant,
+    o.max_seq_length ? `contesto ${Math.round(o.max_seq_length / 1024)}k` : "", !managed && o.cache_type_kv ? `KV ${o.cache_type_kv}` : "",
+    !managed && o.n_parallel ? `${o.n_parallel} corsie` : "", !managed && (o.llama_extra_args ?? []).length ? `llama.cpp: ${o.llama_extra_args.join(" ")}` : ""].filter(Boolean).join(" · ");
   $("ia-info").innerHTML = [
     iaLoaded.length ? `Caricato ora in Studio: <b>${esc(iaLoaded.map(modelName).join(", "))}</b>` : "",
     cur ? `Sceglierà: <b>${esc(modeState.ia_preset ? modeState.ia_preset + " · " + modelName(modeState.ia_modello) : modelName(modeState.ia_modello))}</b> in ${ENGINE[curEng]}${opts ? ` — ${esc(opts)}` : curEng === "studio" ? " — impostazioni salvate in Studio" : ""}` : "",

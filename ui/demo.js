@@ -147,6 +147,10 @@
         { name: "LM Studio", endpoint: "http://127.0.0.1:1234", online: false, models: [], metrics: [], processes: [] },
         { name: "llama.cpp :8080", endpoint: "http://127.0.0.1:8080", online: true, models: [{ name: "Qwen3-14B-Q4_K_M.gguf", context: 131072 }], metrics: [], processes: ["llama-server.exe (PID 5120)"], proc_cpu: 3, proc_mem: 2e9,
           request: { processing: true, context_used: 169, context_max: 131072, prompt_tokens: 168, prompt_tps: 274, gen_tokens: 1, gen_tps: 0, source: "metrics" } },
+        { name: "Strata :56360", endpoint: "http://127.0.0.1:56360", online: true, models: [{ name: "qwen4-35b-a3b-ud-iq4_xs", family: "qwen4-35b-a3b", context: 131072 }],
+          metrics: [["Generazione", 179.1, "token/s"], ["Richieste in corso", 1, ""], ["Bozze MTP accettate", 71.4, "%"]],
+          processes: ["server Strata di Unsloth Studio (PID 40100)", "strata.exe (PID 42192)", "strata-vision.exe (PID 40452)"], proc_cpu: 6, proc_mem: 9.8e9,
+          request: { processing: true, context_used: 2310, context_max: 131072, prompt_tokens: 1056, prompt_tps: 3410, gen_tokens: 1254, gen_tps: 179.1, source: "metrics" } },
       ] },
       log: log ? { active: true, ...log } : { active: false, rows: 0, bytes: 0, columns: 0 },
       log_error: null,
@@ -164,6 +168,7 @@
   };
   const demoProfile = { supported: true, gpu_locked: false, gpu_mhz: 0, mem_mhz: 0, gpu_target: ",9751", follows_curve: false, last_action: "", last_result: "", last_ok: true, last_when: "" };
   const demoModes = { ia_modello: "unsloth/Qwen4-35B-A3B-GGUF", ia_preset: "qwen4-studio", attiva: "ia", gpu_auto: true,
+    studio_motori: { "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS": "strata" },
     ia_opzioni: { gguf_variant: "UD-IQ4_XS", max_seq_length: 131072, cache_type_kv: "q8_0", n_parallel: 2, llama_extra_args: ["--fit-target", "768", "--temp", "0.6"] },
     preset_file: "C:\\Users\\poty\\.claude\\local-llm\\profiles.json",
     modelli: [
@@ -237,7 +242,7 @@
         case "modes_get": return { ...demoModes, running: null };
         case "modes_models": return { ...demoModes, running: null, loaded: demoModes.attiva === "ia" ? [demoModes.ia_modello] : [] };
         case "modes_import": return { ...demoModes, running: null };
-        case "system_caps": return { windows: true, nvidia: true, afterburner: true, studio: true, ollama: true, lmstudio: false, supermemory: true };
+        case "system_caps": return { windows: true, nvidia: true, afterburner: true, studio: true, ollama: true, lmstudio: false, strata: true, supermemory: true };
         case "modes_set_ia": {
           const p = demoModes.preset.find((x) => x.nome === a.preset);
           if (p) { demoModes.ia_preset = p.nome; demoModes.ia_modello = p.modello; demoModes.ia_opzioni = { ...p.opzioni }; }

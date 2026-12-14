@@ -175,6 +175,9 @@ pub struct ModeConfig {
     pub attiva: String,
     /// Blocco automatico: frequenze fisse solo mentre un llama-server sta generando.
     pub gpu_auto: bool,
+    /// Motori diversi da llama.cpp scelti negli ingranaggi di Studio ("repo:variante" -> "strata"),
+    /// letti all'ultimo aggiornamento dell'elenco: servono a mostrare con cosa verra' caricato.
+    pub studio_motori: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -224,11 +227,13 @@ pub fn refresh_models() -> Result<(ModeConfig, Vec<String>), String> {
     let mut list = Vec::new();
     let mut errors = Vec::new();
     let mut reached = false;
+    let mut motori = None;
     if localai::port_open(localai::STUDIO_PORT) {
-        match localai::Studio::new().and_then(|st| st.models().map_err(localai::clean_err)) {
-            Ok(m) => {
+        match localai::Studio::new().and_then(|st| st.models().map_err(localai::clean_err).map(|m| (m, st.saved_engines()))) {
+            Ok((m, e)) => {
                 reached = true;
                 list.extend(m);
+                motori = Some(e);
             }
             Err(e) => errors.push(e),
         }
@@ -264,6 +269,9 @@ pub fn refresh_models() -> Result<(ModeConfig, Vec<String>), String> {
     let engines: Vec<String> = list.iter().map(|m| motore(&m.motore).to_string()).collect();
     c.modelli.retain(|m| !engines.contains(&motore(&m.motore).to_string()));
     c.modelli.extend(list);
+    if let Some(m) = motori {
+        c.studio_motori = m;
+    }
     save_modes(&c)?;
     Ok((c, loaded))
 }
@@ -277,6 +285,7 @@ fn motore_label(m: &str) -> &'static str {
     match motore(m) {
         "ollama" => "Ollama",
         "lmstudio" => "LM Studio",
+        "strata" => "Strata",
         _ => "Unsloth Studio",
     }
 }
@@ -295,6 +304,16 @@ fn all_loaded() -> Vec<(String, String)> {
     if localai::lmstudio::running() {
         v.extend(localai::lmstudio::loaded().into_iter().map(|i| ("lmstudio".to_string(), i)));
     }
+    // Strata avviato da solo (strata launch) o rimasto acceso dopo la chiusura di Studio: quello
+    // caricato da Studio acceso compare gia' sopra come modello di Studio.
+    let studio_up = localai::port_open(localai::STUDIO_PORT);
+    for (_, port, by_studio) in localai::strata::servers() {
+        if by_studio && studio_up {
+            continue;
+        }
+        let name = localai::strata::model(port).unwrap_or_else(|| format!("server sulla porta {port}"));
+        v.push(("strata".to_string(), name));
+    }
     v
 }
 
@@ -302,6 +321,18 @@ fn unload_engine(engine: &str) -> Result<Vec<String>, String> {
     match engine {
         "ollama" => Ok(localai::ollama::unload_all()),
         "lmstudio" => Ok(localai::lmstudio::unload_all()),
+        "strata" => {
+            let studio_up = localai::port_open(localai::STUDIO_PORT);
+            let mut out = Vec::new();
+            for (pid, port, by_studio) in localai::strata::servers() {
+                if by_studio && studio_up {
+                    continue;
+                }
+                out.push(localai::strata::model(port).unwrap_or_else(|| format!("Strata :{port}")));
+                localai::kill_tree(pid);
+            }
+            Ok(out)
+        }
         _ => localai::Studio::new()?.unload_all().map_err(localai::clean_err),
     }
 }
@@ -315,6 +346,7 @@ pub struct Caps {
     pub studio: bool,
     pub ollama: bool,
     pub lmstudio: bool,
+    pub strata: bool,
     pub supermemory: bool,
 }
 
@@ -327,6 +359,7 @@ pub fn caps() -> Caps {
         studio: localai::studio_installed(),
         ollama: localai::ollama::installed(),
         lmstudio: localai::lmstudio::installed(),
+        strata: localai::strata::installed(),
         supermemory: localai::supermemory_installed(),
     }
 }
@@ -595,10 +628,25 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
     let Some(model) = models.iter().find(|m| m.path == cfg.ia_modello || m.matches(&cfg.ia_modello)).cloned() else {
         return Err(format!("Il modello {} non e' piu' installato in {label}: scegline un altro in Regolazioni > IA locale.", cfg.ia_name()));
     };
-    // 3) gia' caricato, oppure altri modelli da togliere prima
+    // Motore di Studio con cui caricarlo (llama.cpp o Strata, dall'ingranaggio o dalla configurazione).
+    let (studio_engine, con) = if engine == "studio" {
+        let st = localai::Studio::new()?;
+        let e = st.engine_for(&model, &cfg.ia_opzioni);
+        let mut c = modes();
+        c.studio_motori = st.saved_engines();
+        let _ = save_modes(&c);
+        let con = if e == "auto" { String::new() } else { format!(" con {}", localai::engine_label(&e)) };
+        (e, con)
+    } else {
+        ("auto".to_string(), String::new())
+    };
+    // 3) gia' caricato (con lo stesso motore), oppure altri modelli da togliere prima
     let loaded = all_loaded();
     if loaded.iter().any(|(e, i)| *e == engine && (model.matches(i) || *i == model.path)) {
-        return Ok((with_notes(format!("{} è già caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true));
+        let same_engine = engine != "studio" || localai::Studio::new().ok().and_then(|s| s.active_engine()).is_none_or(|a| a == studio_engine);
+        if same_engine {
+            return Ok((with_notes(format!("{}{con} è già caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true));
+        }
     }
     if !loaded.is_empty() {
         let names: Vec<String> = loaded.iter().map(|(e, i)| format!("{i} ({})", motore_label(e))).collect();
@@ -633,9 +681,14 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
             p(&format!("Carico {} in LM Studio...", model.nome));
             localai::lmstudio::load(&model.path)?
         }
-        _ => localai::Studio::new()?.load(&model, &cfg.ia_opzioni, &p).map_err(localai::clean_err)?,
+        _ => {
+            localai::Studio::new()?.load(&model, &cfg.ia_opzioni, &p).map_err(localai::clean_err)?;
+            if studio_engine == "strata" && localai::strata::servers().is_empty() {
+                avvisi.push("Studio dice che il modello è caricato ma non trovo il server di Strata".into());
+            }
+        }
     }
-    Ok((with_notes(format!("{} caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true))
+    Ok((with_notes(format!("{}{con} caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true))
 }
 
 fn with_notes(mut msg: String, notes: &[String]) -> String {
@@ -680,8 +733,12 @@ fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
     let loaded = all_loaded();
     if !loaded.is_empty() {
         let cfg = modes();
+        // Strata rimasto acceso senza Studio conta come il modello della modalita' IA se Studio
+        // carica con Strata (e' lo stesso modello, solo staccato da Studio): niente domanda.
+        let ai_strata = motore(&cfg.ia_motore) == "studio" && cfg.studio_motori.values().any(|e| e == "strata");
         let is_ai = |(e, id): &(String, String)| {
-            *e == motore(&cfg.ia_motore) && (cfg.ia_model().is_some_and(|m| m.matches(id)) || (!cfg.ia_modello.is_empty() && *id == cfg.ia_modello))
+            (e == "strata" && ai_strata)
+                || (*e == motore(&cfg.ia_motore) && (cfg.ia_model().is_some_and(|m| m.matches(id)) || (!cfg.ia_modello.is_empty() && *id == cfg.ia_modello)))
         };
         if !loaded.iter().all(is_ai) {
             let names: Vec<String> = loaded.iter().map(|(e, i)| format!("{i} ({})", motore_label(e))).collect();
@@ -731,6 +788,15 @@ fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
             localai::kill_tree(*pid);
         }
         fatto.push("server di Studio chiuso".into());
+    }
+
+    // 3b) Strata: il server parte staccato da Studio, quindi chiudendo Studio puo' restare acceso
+    //     con il modello in VRAM. Tutto quello che e' rimasto si ferma qui.
+    if localai::strata::running() {
+        p("Fermo Strata...");
+        if localai::strata::stop_all() > 0 {
+            fatto.push("Strata fermato".into());
+        }
     }
 
     // 4) GPU di nuovo automatica.

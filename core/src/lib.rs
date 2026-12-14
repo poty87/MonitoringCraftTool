@@ -267,18 +267,20 @@ impl Monitor {
         }
     }
 
-    /// Un LLM sta lavorando se un server llama.cpp ha una richiesta in corso, oppure
-    /// (per i server che non lo dicono) se un llama-server usa il core della GPU.
+    /// Un LLM sta lavorando se un server llama.cpp o Strata ha una richiesta in corso, oppure
+    /// (per i server che non lo dicono) se un llama-server o il motore di Strata usa il core della GPU.
     fn compute_llm_busy(&self) -> bool {
         let requests = self
             .llm_status
             .runtimes
             .iter()
-            .any(|r| r.name.starts_with("llama.cpp") && r.request.as_ref().is_some_and(|q| q.processing));
+            .any(|r| (r.name.starts_with("llama.cpp") || r.name.starts_with("Strata")) && r.request.as_ref().is_some_and(|q| q.processing));
         if requests {
             return true;
         }
-        let pids: Vec<u32> = self.sys.llama_servers().iter().map(|s| s.0).collect();
+        let mut pids: Vec<u32> = self.sys.llama_servers().iter().map(|s| s.0).collect();
+        // Strata: la GPU la usa il motore (strata.exe), non il server python.
+        pids.extend(self.sys.strata_engine_pids());
         !pids.is_empty() && self.nvml.processes_sm_util(&pids).is_some_and(|u| u >= 20)
     }
 }

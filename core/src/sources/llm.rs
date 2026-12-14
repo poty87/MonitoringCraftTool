@@ -1,4 +1,4 @@
-//! Modelli LLM caricati: Ollama, LM Studio, llama.cpp (llama-server).
+//! Modelli LLM caricati: Ollama, LM Studio, llama.cpp (llama-server), Strata.
 //! Interroga le API locali ogni 2 secondi e somma CPU/RAM dei processi del runtime.
 
 use super::sys::SysSource;
@@ -74,7 +74,7 @@ impl LlmStatus {
         SourceStatus {
             name: "LLM".into(),
             ok: !online.is_empty(),
-            note: if online.is_empty() { "Nessun runtime LLM attivo (Ollama, LM Studio, llama.cpp)".into() } else { format!("Attivo: {}", online.join(", ")) },
+            note: if online.is_empty() { "Nessun runtime LLM attivo (Ollama, LM Studio, llama.cpp, Strata)".into() } else { format!("Attivo: {}", online.join(", ")) },
         }
     }
 }
@@ -149,6 +149,28 @@ impl LlmSource {
             seen.push(port);
             runtimes.push(r);
         }
+        // Strata: il server python `serve.server --engine strata` (anche quello avviato da
+        // Unsloth Studio su una porta a caso). Il motore vero (strata.exe) e' un suo figlio.
+        let engines = sys.strata_engine_pids();
+        for srv in sys.strata_servers() {
+            if seen.contains(&srv.port) {
+                continue;
+            }
+            let mut r = self.strata(&srv.host, srv.port, srv.key.as_deref());
+            let (mut cpu, mut mem) = sys.process_stats(srv.pid);
+            let mut procs = vec![format!("server Strata{} (PID {})", if srv.studio { " di Unsloth Studio" } else { "" }, srv.pid)];
+            for pid in &engines {
+                let (c, m) = sys.process_stats(*pid);
+                cpu += c;
+                mem += m;
+                procs.push(format!("{} (PID {pid})", sys.process_name(*pid).unwrap_or_else(|| "strata".into())));
+            }
+            r.proc_cpu = cpu;
+            r.proc_mem = mem;
+            r.processes = procs;
+            seen.push(srv.port);
+            runtimes.push(r);
+        }
         self.llama.retain(|p, _| seen.contains(p));
         if !runtimes.iter().any(|r| r.name.starts_with("llama.cpp")) {
             runtimes.push(LlmRuntime { name: "llama.cpp".into(), endpoint: self.llamacpp_url.clone(), ..Default::default() });
@@ -220,6 +242,42 @@ impl LlmSource {
         let metrics_text = self.get_auth(&format!("{base}/metrics"), key).filter(|t| t.contains("llamacpp:"));
         if let Some(text) = &metrics_text {
             r.metrics = parse_llamacpp_metrics(text);
+        }
+        r.request = Some(self.llama_request(port, n_ctx, slots.as_ref(), metrics_text.as_deref()));
+        r
+    }
+
+    /// Strata: /health (senza chiave) dice modello e contesto; /slots e /metrics/prometheus
+    /// (con la chiave) usano gli stessi nomi di llama.cpp, quindi il calcolo e' lo stesso.
+    fn strata(&mut self, host: &str, port: u16, key: Option<&str>) -> LlmRuntime {
+        let base = format!("http://{host}:{port}");
+        let mut r = LlmRuntime { name: format!("Strata :{port}"), endpoint: base.clone(), ..Default::default() };
+        let Some(health) = self.get_auth(&format!("{base}/health"), key).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+            return r;
+        };
+        if health["service"].as_str() != Some("strata") {
+            return r;
+        }
+        r.online = true;
+        let n_ctx = health["max_context"].as_u64();
+        if health["loaded"].as_bool() != Some(false) {
+            let name = health["model"].as_str().unwrap_or("modello").to_string();
+            r.models.push(LlmModel { name, family: health["family"].as_str().unwrap_or("").into(), context: n_ctx, ..Default::default() });
+        }
+        let slots = self.get_auth(&format!("{base}/slots"), key).and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(|v| v.is_array());
+        let metrics_text = self.get_auth(&format!("{base}/metrics/prometheus"), key).filter(|t| t.contains("llamacpp:"));
+        if let Some(text) = &metrics_text {
+            r.metrics = parse_llamacpp_metrics(text);
+            let drafts = (metric_value(text, "strata:drafts_offered_total"), metric_value(text, "strata:drafts_accepted_total"));
+            if let (Some(o), Some(a)) = drafts {
+                if o > 0.0 {
+                    r.metrics.push(("Bozze MTP accettate".into(), a * 100.0 / o, "%".into()));
+                }
+            }
+        }
+        if slots.is_none() && metrics_text.is_none() {
+            // La chiave non e' stata trovata (o e' sbagliata): solo il modello, niente richieste.
+            return r;
         }
         r.request = Some(self.llama_request(port, n_ctx, slots.as_ref(), metrics_text.as_deref()));
         r
