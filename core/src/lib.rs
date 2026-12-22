@@ -11,6 +11,7 @@
 //! - `sources::llm`: Ollama, LM Studio, llama.cpp
 
 pub mod fans;
+pub mod gpupower;
 pub mod history;
 pub mod localai;
 pub mod logger;
@@ -146,6 +147,7 @@ pub struct Monitor {
     nvml: sources::nvml::NvmlSource,
     lhm: sources::lhm::LhmSource,
     llm: sources::llm::LlmSource,
+    gpu_power: gpupower::PowerFix,
     catalog: Catalog,
     minmax: HashMap<String, (f64, f64)>,
     last_slow: Option<Instant>,
@@ -170,6 +172,7 @@ impl Monitor {
             nvml: sources::nvml::NvmlSource::new(),
             lhm: sources::lhm::LhmSource::new(),
             llm: sources::llm::LlmSource::new(),
+            gpu_power: Default::default(),
             catalog: Catalog { rev: 0, hardware: vec![], sensors: vec![] },
             minmax: HashMap::new(),
             last_slow: None,
@@ -210,6 +213,8 @@ impl Monitor {
         if !lhm_nvidia {
             self.nvml.collect(&mut c);
         }
+        // Watt della GPU fermi nel driver: si ricavano dalla percentuale di potenza.
+        let gpu_power_estimated = self.gpu_power.apply(&mut c, |name| self.nvml.default_power_w(name));
 
         // 3. Windows / sysinfo, per quello che LHM non copre.
         self.sys.collect(&mut c, !lhm_cpu, !lhm_mem, !lhm_net);
@@ -257,7 +262,7 @@ impl Monitor {
             uptime: sysinfo::System::uptime().unwrap_or(0),
             sources: vec![
                 self.lhm.status(),
-                self.nvml.status(lhm_nvidia),
+                self.nvml.status(lhm_nvidia, gpu_power_estimated),
                 SourceStatus { name: "Windows".into(), ok: true, note: "Carico CPU, RAM, volumi e rete".into() },
                 self.llm_status.source_status(),
             ],
