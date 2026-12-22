@@ -48,8 +48,19 @@ impl NvmlSource {
         best
     }
 
-    pub fn status(&self, covered_by_lhm: bool) -> SourceStatus {
+    /// Limite di potenza di fabbrica (W) della scheda con quel nome.
+    pub fn default_power_w(&self, name: &str) -> Option<f64> {
+        let nvml = self.nvml.as_ref()?;
+        (0..nvml.device_count().ok()?)
+            .filter_map(|i| nvml.device_by_index(i).ok())
+            .find(|d| d.name().is_ok_and(|n| n == name))
+            .and_then(|d| d.power_management_limit_default().ok())
+            .map(|mw| mw as f64 / 1000.0)
+    }
+
+    pub fn status(&self, covered_by_lhm: bool, power_estimated: bool) -> SourceStatus {
         let (ok, note) = match (&self.nvml, covered_by_lhm) {
+            _ if power_estimated => (true, "I watt della GPU dati dal driver sono bloccati: consumo ricavato dalla percentuale di potenza".to_string()),
             (_, true) => (true, "GPU NVIDIA letta da LibreHardwareMonitor".to_string()),
             (Some(_), _) => (true, "GPU NVIDIA letta dal driver".to_string()),
             (None, _) => (false, "Nessuna GPU NVIDIA o driver non trovato".to_string()),
