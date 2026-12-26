@@ -447,6 +447,9 @@ namespace ProvaRam
             {
                 // I registri vogliono rosso, blu, verde.
                 int[] rbg = { r, b, v };
+                var prima = new StringBuilder();
+                for (int i = 0; i < c.Led * 3; i++) prima.Append(g.EneLeggi(c.Addr, c.Colori + i).ToString("X2")).Append(' ');
+                log(string.Format("0x{0:X2}: colori prima (rosso, blu, verde): {1}", c.Addr, prima));
                 for (int i = 0; i < c.Led * 3; i++) g.EneScrivi(c.Addr, c.Colori + i, rbg[i % 3]);
                 g.EneScrivi(c.Addr, 0x8020, 1);
                 g.EneScrivi(c.Addr, 0x80A0, 1);
