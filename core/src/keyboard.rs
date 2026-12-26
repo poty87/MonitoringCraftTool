@@ -18,7 +18,9 @@ use std::time::{Duration, SystemTime};
 /// Ogni quanto si rimandano i colori: 7 pacchetti, costo trascurabile.
 const REFRESH: Duration = Duration::from_secs(5);
 /// Se la tastiera non c'e' si riprova piu' di rado: cercarla interroga tutti i dispositivi HID.
-const RETRY: Duration = Duration::from_secs(10);
+const RETRY: Duration = Duration::from_secs(2);
+/// Un'attesa piu' lunga di cosi' vuol dire che il PC era in sospensione.
+const SLEPT: Duration = Duration::from_secs(20);
 const LEDS_PER_PACKET: usize = 15;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -243,7 +245,7 @@ pub fn run(rx: Receiver<Cmd>, config: KbConfig) {
         };
         apply = true;
         // Attesa molto piu' lunga del previsto: il PC era in sospensione.
-        changed = msg.is_some() || before.elapsed().map_or(true, |t| t > RETRY * 2);
+        changed = msg.is_some() || before.elapsed().map_or(true, |t| t > SLEPT);
         match msg {
             None => {}
             Some(Cmd::Config(c)) => {
