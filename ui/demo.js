@@ -277,7 +277,7 @@
         case "keyboard_save": demoKb = structuredClone(a.config); return;
         case "keyboard_status": return { tastiera: { nome: "ASUS TUF Gaming K7", layout: 208, firmware: "01.00.53" }, errore: null, conflitto: true };
         case "keyboard_import": return { 0: "#ff0000", 133: "#00ff00", 140: "#00ff00", 141: "#00ff00", 149: "#00ff00" };
-        case "keyboard_boot_color": return;
+        case "keyboard_boot_color": case "keyboard_asus_service": return;
         case "mode_apply":
           demoModes.attiva = a.mode;
           if (a.mode === "gioco") { demoProfile.gpu_locked = false; demoProfile.gpu_mhz = 0; }

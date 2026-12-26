@@ -64,6 +64,39 @@ pub async fn keyboard_status() -> Result<KbStatus, String> {
     Ok(KbStatus { conflitto, ..request(Cmd::Status).await? })
 }
 
+/// Spegne (anche ai prossimi avvii) o riaccende il servizio luci di ASUS. Windows chiede la conferma
+/// da amministratore.
+#[tauri::command]
+pub async fn keyboard_asus_service(acceso: bool) -> Result<(), String> {
+    let action = if acceso {
+        "Set-Service LightingService -StartupType Automatic; Start-Service LightingService"
+    } else {
+        "Set-Service LightingService -StartupType Disabled; Stop-Service LightingService -Force"
+    };
+    let script = format!(
+        "$ErrorActionPreference='Stop'; $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru \
+         -ArgumentList '-NoProfile -Command \"$ErrorActionPreference=''Stop''; {action}\"'; exit $p.ExitCode"
+    );
+    let ok = tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-Command", &script]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        cmd.status().map(|s| s.success())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    if ok {
+        Ok(())
+    } else {
+        Err("Servizio luci di ASUS non modificato: conferma di Windows rifiutata o servizio non trovato".into())
+    }
+}
+
 /// Colori dell'ultimo effetto di Aura Creator / Armoury Crate (codice del LED -> colore).
 #[tauri::command]
 pub fn keyboard_import() -> Result<std::collections::BTreeMap<u8, String>, String> {

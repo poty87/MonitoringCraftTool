@@ -93,7 +93,8 @@ function kbSection() {
     <label class="chk"><input type="checkbox" id="kb-on"> Gestisci i colori con quest'app</label>
     <div id="kb-body">
       <div class="unavail-note" id="kb-auto" hidden>"Avvia con il computer" è spento: dopo un riavvio i colori tornano solo quando apri l'app. <button id="kb-auto-on">Attivalo</button></div>
-      <div class="unavail-note" id="kb-conf" hidden>Il servizio luci di ASUS (<b>LightingService</b>) è attivo: può riscrivere i suoi colori sopra questi e far lampeggiare i tasti.</div>
+      <div class="unavail-note" id="kb-conf" hidden>Il servizio luci di ASUS (<b>LightingService</b>) è attivo: può riscrivere i suoi colori sopra questi e far lampeggiare i tasti. <button id="kb-asus-off">Spegnilo</button>
+        <div class="help">Resta spento anche dopo i riavvii e si riaccende da Avanzate. Con il servizio spento si fermano gli effetti Aura di Armoury Crate anche su mouse e scheda madre ASUS.</div></div>
       <div class="fan-edit-head">
         <label>Profilo <select id="kb-prof"></select></label>
         <button id="kb-new">Nuovo profilo</button><button id="kb-ren">Rinomina</button><button id="kb-del">Elimina</button><button id="kb-imp">Importa i colori da ASUS</button>
@@ -111,9 +112,10 @@ function kbSection() {
       <div class="prof-msg" id="kb-msg"></div>
       <p class="help">Clicca un tasto, oppure trascina un riquadro o usa i bottoni qui sopra per prenderne più di uno (Ctrl + clic aggiunge o toglie), poi scegli il colore.
         I tasti tratteggiati non sono impostati: la tastiera non permette di leggere i suoi colori, quindi l'app non li conosce e non li tocca.
-        Ogni modifica va subito sulla tastiera e si salva da sola. Se i colori cambiano da soli, chiudi Armoury Crate e Aura Creator: comandano la stessa tastiera.</p>
+        Ogni modifica va subito sulla tastiera e si salva da sola. </p>
       <details class="gp-adv"><summary>Avanzate</summary>
         <div class="row-btns"><label>Schema dei tasti <select id="kb-schema"><option value="">Automatico</option><option value="it">Italiano</option><option value="uk">Inglese UK (Invio alto)</option><option value="us">Inglese US (Invio largo)</option></select></label></div>
+        <div class="row-btns" style="margin-top:10px" id="kb-asus-row" hidden><button id="kb-asus-on">Riaccendi il servizio luci di ASUS</button></div>
         <div class="row-btns" style="margin-top:10px"><label>Colore all'accensione <input type="color" id="kb-boot-c" value="#ffffff"></label><button id="kb-boot">Salva nella tastiera</button></div>
         <p class="help">È il colore unico che la tastiera mostra da sola finché l'app non è partita. Viene scritto nella sua memoria e
           <b>sostituisce l'effetto salvato lì</b> da Armoury Crate; i colori dei singoli tasti restano salvati nell'app.</p>
@@ -136,6 +138,8 @@ async function initKeyboard() {
     kbCfg.attivo = `Profilo ${n}`; kbUndo = []; kbCommit();
     kbSay("Nuovo profilo, copiato da quello che stavi usando.", true);
   });
+  $("kb-asus-off").addEventListener("click", () => kbAsus(false));
+  $("kb-asus-on").addEventListener("click", () => kbAsus(true));
   $("kb-imp").addEventListener("click", () => kbImport(false));
   $("kb-ren").addEventListener("click", kbRename);
   $("kb-del").addEventListener("click", () => {
@@ -176,6 +180,19 @@ async function initKeyboard() {
   if (regTab === "kb") kbRefresh();
 }
 const kbSay = (t, ok) => { const m = $("kb-msg"); if (m) { m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; } };
+
+/** Spegne o riaccende LightingService: Windows chiede la conferma da amministratore. */
+async function kbAsus(acceso) {
+  const b = [$("kb-asus-off"), $("kb-asus-on")];
+  b.forEach((x) => (x.disabled = true));
+  try {
+    await api.invoke("keyboard_asus_service", { acceso });
+    kbCfg.asus_spento = !acceso; kbCommit();
+    kbSay(acceso ? "Servizio luci di ASUS riacceso." : "Servizio luci di ASUS spento: ora comanda solo quest'app.", true);
+  } catch (e) { kbSay(String(e), false); }
+  b.forEach((x) => (x.disabled = false));
+  kbRefresh();
+}
 
 /** Crea (o aggiorna) il profilo con i colori salvati da Aura Creator. La prima volta parte da solo e in silenzio. */
 async function kbImport(first) {
@@ -238,6 +255,7 @@ function renderKbStatus() {
   const k = kbStat?.tastiera;
   s.textContent = k ? `${k.nome}${k.firmware ? ` · firmware ${k.firmware}` : ""}` : "";
   $("kb-conf").hidden = !kbStat?.conflitto || !kbCfg?.gestita;
+  $("kb-asus-row").hidden = !kbCfg?.asus_spento;
   const note = $("kb-note");
   note.hidden = !!k && !kbStat.errore;
   note.textContent = k ? `La tastiera non accetta i colori: ${kbStat?.errore}`

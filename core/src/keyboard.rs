@@ -48,6 +48,8 @@ pub struct KbConfig {
     pub attivo: String,
     /// Disposizione scelta a mano ("it", "uk", "us"); vuoto = quella dichiarata dalla tastiera.
     pub schema: String,
+    /// Il servizio luci di ASUS e' stato spento da qui: l'interfaccia offre di riaccenderlo.
+    pub asus_spento: bool,
     pub profili: Vec<KbProfile>,
 }
 
