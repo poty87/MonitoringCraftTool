@@ -222,7 +222,7 @@ namespace ProvaRam
         public void Dimentica(int addr) { ene.Remove(addr); }
     }
 
-    public class Modulo { public int Slot; public byte[] Spd; public string Sigla; }
+    public class Modulo { public int Slot; public byte[] Spd; public string Sigla; public bool Integro; }
 
     public class Controller { public int Addr; public string Nome; public int Led; public int Colori; }
 
@@ -291,10 +291,13 @@ namespace ProvaRam
                 var prima = new byte[256]; Array.Copy(a, prima, 256);
                 if (Uguali(meta, prima)) throw new Fermo(string.Format("0x{0:X2}: le due meta' sono uguali", 0x50 + s));
                 if (a[2] != 0x0C) throw new Fermo(string.Format("0x{0:X2}: non e' DDR4 ({1:X2})", 0x50 + s, a[2]));
-                bool c1 = Crc(a, 0, 126) == (a[126] | a[127] << 8), c2 = Crc(a, 128, 126) == (a[254] | a[255] << 8);
+                int k1 = Crc(a, 0, 126), k2 = Crc(a, 128, 126), t1 = a[126] | a[127] << 8, t2 = a[254] | a[255] << 8;
                 var m = new Modulo { Slot = s, Spd = a, Sigla = Encoding.ASCII.GetString(a, 329, 20).Trim(' ', '\0') };
-                log(string.Format("0x{0:X2}: {1}, controllo dati {2}/{3}", 0x50 + s, m.Sigla, c1 ? "ok" : "ERRATO", c2 ? "ok" : "ERRATO"));
-                if (!c1) throw new Fermo("Dati di configurazione letti male");
+                foreach (char ch in m.Sigla)
+                    if (!(char.IsLetterOrDigit(ch) || ch == '-')) throw new Fermo(string.Format("0x{0:X2}: sigla illeggibile", 0x50 + s));
+                m.Integro = k1 == t1 && k2 == t2;
+                log(string.Format("0x{0:X2}: {1}, controllo calcolato {2:X4}/{3:X4}, scritto {4:X4}/{5:X4}{6}", 0x50 + s, m.Sigla, k1, k2, t1, t2,
+                    m.Integro ? "" : " DIVERSO"));
                 l.Add(m);
             }
             if (l.Count != Attesi) throw new Fermo("Moduli letti: " + l.Count + ", attesi " + Attesi);
@@ -317,6 +320,21 @@ namespace ProvaRam
                 if (!Uguali(File.ReadAllBytes(f), m.Spd)) throw new Fermo("Copia non riuscita: " + f);
             }
             log("Copie salvate e verificate: " + l.Count);
+        }
+
+        // Moduli uguali dovrebbero avere dati uguali, a parte produzione e numero di serie (320-328).
+        void Differenze(List<Modulo> l)
+        {
+            for (int i = 0; i < l.Count; i++)
+                for (int j = i + 1; j < l.Count; j++)
+                {
+                    if (l[i].Sigla != l[j].Sigla) continue;
+                    var t = new StringBuilder();
+                    for (int k = 0; k < 512; k++)
+                        if ((k < 320 || k > 328) && l[i].Spd[k] != l[j].Spd[k])
+                            t.Append(string.Format(" {0}:{1:X2}/{2:X2}", k, l[i].Spd[k], l[j].Spd[k]));
+                    log(string.Format("Differenze 0x{0:X2}/0x{1:X2} (byte:valori):{2}", 0x50 + l[i].Slot, 0x50 + l[j].Slot, t.Length == 0 ? " nessuna" : t.ToString()));
+                }
         }
 
         public void Confronta(List<Modulo> prima)
@@ -448,7 +466,14 @@ namespace ProvaRam
         public void Esegui(string fase, int r, int v, int b)
         {
             var moduli = LeggiModuli();
-            if (fase == "leggi") { Salva(moduli); Cerca(); }
+            if (fase == "leggi")
+            {
+                Salva(moduli);
+                Differenze(moduli);
+                // Il controller si cerca solo se i moduli con le luci hanno dati integri.
+                if (moduli.Exists(m => m.Sigla.EndsWith("GTZR") && !m.Integro)) throw new Fermo("Dati errati su un modulo con le luci");
+                Cerca();
+            }
             else if (fase == "colore" || fase == "ripristina")
             {
                 foreach (var m in moduli) if (!File.Exists(File_(m))) throw new Fermo("Prima serve la fase leggi");
