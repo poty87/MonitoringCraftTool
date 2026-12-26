@@ -123,7 +123,8 @@ bottone o dal menu della tray; chiudendo l'app le ventole tornano al BIOS. Va di
 ### Luci
 
 In Regolazioni > Luci si colorano i tasti delle **ASUS TUF Gaming K7 e K3** sullo schema della tastiera, uno alla volta o a gruppi,
-senza Armoury Crate né Aura Creator. I profili si salvano da soli in `%APPDATA%\MonitoringCraftTool\tastiera.json` e sono compresi nei backup.
+senza Armoury Crate né Aura Creator. Un **profilo** comprende tastiera, mouse, luci del PC e RAM: si salva da solo in `%APPDATA%\MonitoringCraftTool`
+(`tastiera.json` e `luci.json`) ed è compreso nei backup.
 Finché l'app è aperta rimanda i colori alla tastiera ogni 5 secondi, quindi tornano da soli dopo un riavvio (con "Avvia con il computer"),
 una sospensione o se si scollega la tastiera. I tasti senza un colore scelto non vengono toccati.
 La tastiera non permette di leggere i colori: **Importa i colori da ASUS** li prende dall'ultimo effetto salvato da Aura Creator. Se il servizio luci di ASUS
@@ -132,7 +133,7 @@ La tastiera non permette di leggere i colori: **Importa i colori da ASUS** li pr
 La tastiera esegue da sola gli effetti (respiro, onda, reattivo...). Nella stessa scheda si gestiscono le luci del mouse **ASUS ROG Pugio**
 e quelle delle schede madri ASUS con controller **AURA USB** (luci integrate, connettori RGB a 12 V e strisce indirizzabili).
 Per ogni connettore si possono scegliere fino a 8 colori, divisi in gruppi di LED o usati dagli effetti: gradiente, bande, inseguimento, rimbalzo, riempimento,
-cielo stellato, fuoco, temperatura della CPU. Questi li calcola l'app, che deve restare aperta.
+cielo stellato, fuoco, temperatura della CPU. I colori scelti si salvano come **preset** con un nome, disponibili per tutte le luci. Questi effetti li calcola l'app, che deve restare aperta.
 Gli effetti eseguiti dai dispositivi si rimandano solo quando cambiano o quando il dispositivo si ricollega, e non si scrivono nella sua memoria permanente.
 
 Le luci delle **RAM DDR4 con controller ENE** (per esempio G.Skill Trident Z RGB) si gestiscono sulle schede madri AMD Ryzen, dopo una conferma: il controller

@@ -17,6 +17,9 @@ const LUCI_PALETTES = {
   Lava: ["#ff0000", "#ff5000", "#ffb000"],
   "Bianco e rosso": ["#ffffff", "#ff0000"],
 };
+/** Preset scelto dall'utente o tavolozza pronta con questi stessi colori. */
+const luciPreset = (list) => luciCfg.preset?.find((p) => p.colori.join() === list.join());
+const luciPalette = (list) => Object.keys(LUCI_PALETTES).find((k) => LUCI_PALETTES[k].join() === list.join());
 /** Colori mostrati per un canale: quelli scelti, o l'unico. */
 const luciColors = (c) => (c.colori?.length > 1 ? c.colori : [c.colore || "#ffffff"]);
 // 0 = la decide la scheda madre; le altre le calcola l'app.
@@ -41,6 +44,7 @@ function luciSection() {
       <p class="help">Comprende le luci della scheda madre e quello che è collegato ai suoi connettori RGB (strisce, waterblock, ventole).
         Per capire cosa c'è su un connettore, dagli un colore e guarda cosa cambia. Poi clicca il nome del connettore per rinominarlo. I connettori su "Non gestire" non vengono toccati.
         Con <b>+</b> aggiungi fino a 8 colori: l'effetto usa quelli, e con "Fisso" ogni colore va a un gruppo di LED. "Lunghezza" dice dopo quanti LED il disegno si ripete: regolala guardando le ventole.
+        <b>Salva preset</b> dà un nome ai colori scelti: restano nel menu Colori di tutte le luci, in ogni profilo.
         Con un colore solo e la velocità "Standard" l'effetto lo esegue la scheda madre; negli altri casi lo calcola l'app, che deve restare aperta (va bene anche ridotta a icona).
         Quando l'app smette di gestire le luci, resta l'ultimo effetto fino al riavvio del PC.</p>
     </section>
@@ -96,8 +100,11 @@ function initLuci() {
     }
     if (e.target.dataset.inv) { s.canali[e.target.dataset.inv].inverso = e.target.checked; return luciSave(); }
     if (e.target.dataset.pal) {
-      const c = s.canali[e.target.dataset.pal], p = LUCI_PALETTES[e.target.value];
-      if (p) { c.colori = [...p]; c.colore = p[0]; } else c.colori = [];
+      const c = s.canali[e.target.dataset.pal], v = e.target.value, list = luciColors(c);
+      const p = v.startsWith("m:") ? luciCfg.preset[+v.slice(2)].colori : LUCI_PALETTES[v.slice(2)];
+      // I colori scelti a mano e mai salvati non si perdono: diventano un preset.
+      if (list.length > 1 && !luciPreset(list) && !luciPalette(list)) luciKeep(luciNewName(), list);
+      if (p) { c.colori = p.length > 1 ? [...p] : []; c.colore = p[0]; } else c.colori = [];
       return luciCommit();
     }
     if (e.target.dataset.vel) { s.canali[e.target.dataset.vel].velocita = +e.target.value; return luciCommit(); }
@@ -107,7 +114,14 @@ function initLuci() {
     luciCommit();
   });
   $("board-body").addEventListener("click", (e) => {
-    const { add, del } = e.target.dataset, c = luciCfg.scheda.canali[add ?? del];
+    const { add, del, keep, drop } = e.target.dataset;
+    if (keep) return luciAskName(e.target);
+    if (drop) {
+      const gone = luciPreset(luciColors(luciCfg.scheda.canali[drop]));
+      luciCfg.preset = luciCfg.preset.filter((p) => p !== gone);
+      return luciCommit();
+    }
+    const c = luciCfg.scheda.canali[add ?? del];
     if (!c) return;
     const list = [...luciColors(c)];
     if (add) list.push(LUCI_OWN[c.effetto] && !c.colori?.length ? "#0040ff" : "#ffffff"); else list.pop();
@@ -142,6 +156,52 @@ function initLuci() {
   });
   if (luciCfg) renderLuci();
 }
+
+// ----- preset di colori
+function luciNewName() {
+  let n = 1; while (luciCfg.preset?.some((p) => p.nome === `Miei colori ${n}`)) n++;
+  return `Miei colori ${n}`;
+}
+/** Salva un preset; con un nome gia' usato ne aggiorna i colori. */
+function luciKeep(nome, colori) {
+  const old = (luciCfg.preset ??= []).find((p) => p.nome === nome);
+  if (old) old.colori = [...colori]; else luciCfg.preset.push({ nome, colori: [...colori] });
+}
+function luciAskName(button) {
+  const id = button.dataset.keep, inp = document.createElement("input");
+  inp.type = "text"; inp.className = "fan-name"; inp.maxLength = 40; inp.value = luciNewName();
+  inp.title = "Invio per salvare, Esc per annullare. Con il nome di un preset che c'è già ne cambi i colori.";
+  button.replaceWith(inp); inp.focus(); inp.select();
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") return renderLuci();
+    const nome = inp.value.trim();
+    if (e.key !== "Enter" || !nome) return;
+    luciKeep(nome, luciColors(luciCfg.scheda.canali[id]));
+    luciCommit();
+  });
+}
+
+// ----- profili: il nome attivo sta con la tastiera, qui le altre luci. Che cosa e' gestito
+// dall'app e i nomi dei connettori restano gli stessi in tutti i profili.
+/** Copia le luci di adesso nel profilo. */
+function luciStore(nome) {
+  if (luciCfg && nome) (luciCfg.profili ??= {})[nome] = structuredClone({ mouse: luciCfg.mouse, scheda: luciCfg.scheda, ram: luciCfg.ram });
+}
+/** Un profilo creato prima che comprendesse queste luci tiene quelle di adesso. */
+function luciSwitch(from, to) {
+  if (!luciCfg || from === to) return;
+  luciStore(from);
+  const p = structuredClone(luciCfg.profili[to]);
+  if (p) {
+    luciCfg.mouse = { ...p.mouse, gestito: luciCfg.mouse.gestito };
+    luciCfg.scheda = { ...p.scheda, gestita: luciCfg.scheda.gestita, nomi: luciCfg.scheda.nomi };
+    luciCfg.ram = { ...p.ram, gestita: luciCfg.ram.gestita };
+  }
+  luciCommit();
+}
+function luciForget(nome) { if (luciCfg?.profili) { delete luciCfg.profili[nome]; luciSave(); } }
+/** Le luci del profilo attivo le riscrive ogni salvataggio, con il nome nuovo. */
+const luciRename = luciForget;
 
 /** Prima attivazione: si salva solo se l'app ha controllato che i dati dei moduli non sono cambiati. */
 async function ramActivate() {
@@ -225,12 +285,14 @@ function renderLuci() {
   const speed = (c) => c.velocita || (LUCI_APP_ONLY.has(c.effetto) || c.colori?.length > 1 ? 3 : 0);
   const palette = (id, c) => {
     if (!c || !c.effetto || c.effetto === "spento") return "";
-    const list = luciColors(c), many = c.colori?.length > 1, own = LUCI_OWN[c.effetto], name = Object.keys(LUCI_PALETTES).find((k) => LUCI_PALETTES[k].join() === list.join());
+    const list = luciColors(c), many = c.colori?.length > 1, own = LUCI_OWN[c.effetto], mine = luciPreset(list), name = mine ? null : luciPalette(list), loose = many && !mine && !name;
     return `<label>Colori <select data-pal="${id}">
-        <option value="">${own ?? "Uno"}</option>${many && !name ? `<option selected>Miei (${list.length})</option>` : ""}
-        ${Object.keys(LUCI_PALETTES).map((k) => `<option ${k === name ? "selected" : ""}>${k}</option>`).join("")}</select></label>
+        <option value="">${own ?? "Uno"}</option>${loose ? `<option value="p:" selected>Non salvati (${list.length})</option>` : ""}
+        ${luciCfg.preset?.length ? `<optgroup label="I miei preset">${luciCfg.preset.map((p, i) => `<option value="m:${i}" ${many && p === mine ? "selected" : ""}>${esc(p.nome)}</option>`).join("")}</optgroup>` : ""}
+        <optgroup label="Pronti">${Object.keys(LUCI_PALETTES).map((k) => `<option value="p:${k}" ${many && k === name ? "selected" : ""}>${k}</option>`).join("")}</optgroup></select></label>
       <span class="luci-colors">${own && !many ? "" : list.map((h, i) => `<input type="color" data-color="${id}" data-i="${i}" value="${h}" title="Colore ${i + 1}">`).join("")}
-        ${list.length < LUCI_MAX_COLORS ? `<button data-add="${id}" title="Aggiungi un colore">+</button>` : ""}${many ? `<button data-del="${id}" title="Togli l'ultimo colore">−</button>` : ""}</span>`;
+        ${list.length < LUCI_MAX_COLORS ? `<button data-add="${id}" title="Aggiungi un colore">+</button>` : ""}${many ? `<button data-del="${id}" title="Togli l'ultimo colore">−</button>` : ""}
+        ${loose ? `<button class="wide" data-keep="${id}">Salva preset</button>` : ""}${many && mine ? `<button class="wide" data-drop="${id}" title="I colori di questa luce restano">Elimina preset</button>` : ""}</span>`;
   };
   // Lunghezza e verso contano solo dove il disegno si vede lungo la fila di LED.
   const pattern = (id, c) => {
@@ -254,6 +316,7 @@ function renderLuci() {
 function luciCommit() { renderLuci(); luciSave(); }
 /** Un salvataggio alla volta: l'ultimo stato vince sempre. */
 async function luciSave() {
+  luciStore(kbCfg?.attivo);
   luciDirty = true;
   if (luciSaving) return;
   luciSaving = true;

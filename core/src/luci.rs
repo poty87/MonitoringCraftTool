@@ -85,6 +85,27 @@ pub struct LuciConfig {
     pub scheda: BoardConfig,
     /// La applica l'attivita' con privilegi, non questo modulo.
     pub ram: crate::ram::RamConfig,
+    /// Liste di colori con un nome, scelte dall'utente. Le usa solo l'interfaccia.
+    pub preset: Vec<Preset>,
+    /// Luci salvate per ogni profilo (i nomi sono quelli dei profili della tastiera). Le scambia
+    /// l'interfaccia: i dispositivi seguono sempre i campi qui sopra.
+    pub profili: BTreeMap<String, Scene>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Preset {
+    pub nome: String,
+    pub colori: Vec<String>,
+}
+
+/// Effetti e colori di un profilo; che cosa gestisce l'app e i nomi dei connettori sono comuni a tutti.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Scene {
+    pub mouse: MouseConfig,
+    pub scheda: BoardConfig,
+    pub ram: crate::ram::RamConfig,
 }
 
 // ----- mouse
@@ -608,6 +629,17 @@ mod tests {
         let p = board_frame(&c, &info, 0.0);
         assert_eq!((p.len(), p[0][..8].to_vec()), (1, vec![0xEC, 0x40, 0x84, 0, 4, 127, 0, 0]));
         assert_ne!(p[0][5..8], p[0][8..11]);
+    }
+
+    #[test]
+    fn presets_and_profiles_are_kept() {
+        let old: LuciConfig = serde_json::from_str(r##"{"scheda":{"gestita":true}}"##).unwrap();
+        assert!(old.scheda.gestita && old.preset.is_empty() && old.profili.is_empty());
+        let mut c = old;
+        c.preset.push(Preset { nome: "Miei".into(), colori: vec!["#010203".into()] });
+        c.profili.insert("Colori ASUS".into(), Scene { scheda: c.scheda.clone(), ..Default::default() });
+        let back: LuciConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
     }
 
     #[test]

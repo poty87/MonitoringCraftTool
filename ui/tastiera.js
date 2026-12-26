@@ -91,17 +91,22 @@ function kbLoaded(cfg) {
 
 // ------------------------------------------------------------------ interfaccia
 function kbSection() {
-  return `<section class="card" id="sec-kb"><div class="card-head"><h2>Tastiera</h2><span class="kb-stat" id="kb-stat"></span></div>
+  return `<section class="card" id="sec-lprof"><div class="card-head"><h2>Profilo delle luci</h2></div>
+      <div class="fan-edit-head">
+        <label>Profilo <select id="kb-prof"></select></label>
+        <button id="kb-new">Nuovo profilo</button><button id="kb-ren">Rinomina</button><button id="kb-del">Elimina</button>
+      </div>
+      <div class="prof-msg" id="lprof-msg"></div>
+      <p class="help">Comprende tastiera, mouse, luci del PC e RAM. Ogni modifica si salva da sola nel profilo scelto. Per tenere le luci di adesso e provarne altre, crea prima un nuovo profilo: parte da una copia.</p>
+    </section>
+    <section class="card" id="sec-kb"><div class="card-head"><h2>Tastiera</h2><span class="kb-stat" id="kb-stat"></span></div>
     <div class="unavail-note" id="kb-note" hidden></div>
     <label class="chk"><input type="checkbox" id="kb-on"> Gestisci i colori con quest'app</label>
     <div id="kb-body">
       <div class="unavail-note" id="kb-auto" hidden>"Avvia con il computer" è spento: dopo un riavvio i colori tornano solo quando apri l'app. <button id="kb-auto-on">Attivalo</button></div>
       <div class="unavail-note" id="kb-conf" hidden>Il servizio luci di ASUS (<b>LightingService</b>) è attivo: può riscrivere i suoi colori sopra questi e far lampeggiare i tasti. <button id="kb-asus-off">Spegnilo</button>
         <div class="help">Resta spento anche dopo i riavvii e si riaccende da Avanzate. Con il servizio spento si fermano gli effetti Aura di Armoury Crate anche su mouse e scheda madre ASUS.</div></div>
-      <div class="fan-edit-head">
-        <label>Profilo <select id="kb-prof"></select></label>
-        <button id="kb-new">Nuovo profilo</button><button id="kb-ren">Rinomina</button><button id="kb-del">Elimina</button><button id="kb-imp">Importa i colori da ASUS</button>
-      </div>
+      <div class="row-btns" style="margin-top:12px"><button id="kb-imp">Importa i colori da ASUS</button></div>
       <div class="kb-tools luci-row" id="kb-fx-row">
         <label>Effetto <select id="kb-fx"><option value="">Colori dei singoli tasti</option>${Object.entries(KB_FX).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>
         <label class="chk" data-fx="casuale"><input type="checkbox" id="kb-fx-rnd"> <span id="kb-fx-rnd-l"></span></label>
@@ -143,23 +148,23 @@ async function initKeyboard() {
     try { await api.invoke("autostart_set", { enabled: true }); } catch (e) { kbSay(String(e), false); }
     kbCheckAutostart();
   });
-  $("kb-prof").addEventListener("change", (e) => { kbCfg.attivo = e.target.value; kbUndo = []; kbCommit(); });
+  $("kb-prof").addEventListener("change", (e) => { kbSwitch(e.target.value); kbCommit(); lprofSay("", true); });
   $("kb-new").addEventListener("click", () => {
     let n = 1; while (kbCfg.profili.some((p) => p.nome === `Profilo ${n}`)) n++;
     kbCfg.profili.push(kbNewProfile(`Profilo ${n}`, kbProf()));
-    kbCfg.attivo = `Profilo ${n}`; kbUndo = []; kbCommit();
-    kbSay("Nuovo profilo, copiato da quello che stavi usando.", true);
+    kbSwitch(`Profilo ${n}`); kbCommit();
+    lprofSay("Nuovo profilo, copiato da quello che stavi usando.", true);
   });
   $("kb-asus-off").addEventListener("click", () => kbAsus(false));
   $("kb-asus-on").addEventListener("click", () => kbAsus(true));
   $("kb-imp").addEventListener("click", () => kbImport(false));
   $("kb-ren").addEventListener("click", kbRename);
   $("kb-del").addEventListener("click", () => {
-    if (kbCfg.profili.length < 2) { kbSay("È l'unico profilo: creane un altro prima di eliminarlo.", false); return; }
+    if (kbCfg.profili.length < 2) { lprofSay("È l'unico profilo: creane un altro prima di eliminarlo.", false); return; }
     const nome = kbCfg.attivo;
     kbCfg.profili = kbCfg.profili.filter((p) => p.nome !== nome);
-    kbCfg.attivo = kbCfg.profili[0].nome; kbUndo = []; kbCommit();
-    kbSay(`Profilo "${nome}" eliminato.`, true);
+    kbSwitch(kbCfg.profili[0].nome); luciForget(nome); kbCommit();
+    lprofSay(`Profilo "${nome}" eliminato.`, true);
   });
   $("kb-groups").addEventListener("click", (e) => {
     const g = e.target.dataset?.g;
@@ -205,7 +210,14 @@ async function initKeyboard() {
   if (kbCfg) renderKb();
   if (regTab === "kb") kbRefresh();
 }
-const kbSay = (t, ok) => { const m = $("kb-msg"); if (m) { m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; } };
+const kbSay = (t, ok, id = "kb-msg") => { const m = $(id); if (m) { m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; } };
+const lprofSay = (t, ok) => kbSay(t, ok, "lprof-msg");
+/** Cambia profilo anche per mouse, scheda madre e RAM. */
+function kbSwitch(nome) {
+  const from = kbCfg.attivo;
+  kbCfg.attivo = nome; kbUndo = [];
+  luciSwitch(from, nome);
+}
 
 /** Spegne o riaccende LightingService: Windows chiede la conferma da amministratore. */
 async function kbAsus(acceso) {
@@ -229,7 +241,7 @@ async function kbImport(first) {
   const old = kbCfg.profili.find((p) => p.nome === nome);
   if (first) kbCfg.profili = [];
   if (old) { old.tasti = tasti; old.effetto = null; } else kbCfg.profili.push({ nome, luminosita: 100, tasti, effetto: null });
-  kbCfg.attivo = nome; kbUndo = [];
+  if (first) kbCfg.attivo = nome; else kbSwitch(nome);
   if (first) renderKb(); else kbCommit();
   kbSay(`Colori di ${Object.keys(tasti).length} tasti presi dall'ultimo effetto di Aura Creator.`, true);
 }
@@ -244,8 +256,9 @@ function kbRename() {
     if (e.key === "Escape") { inp.remove(); return; }
     if (e.key !== "Enter") return;
     const v = inp.value.trim();
-    if (!v || kbCfg.profili.some((q) => q !== p && q.nome === v)) { kbSay("Nome vuoto o già usato.", false); return; }
-    p.nome = v; kbCfg.attivo = v; inp.remove(); kbCommit(); kbSay("Rinominato.", true);
+    if (!v || kbCfg.profili.some((q) => q !== p && q.nome === v)) { lprofSay("Nome vuoto o già usato.", false); return; }
+    const old = p.nome;
+    p.nome = v; kbCfg.attivo = v; luciRename(old); inp.remove(); kbCommit(); lprofSay("Rinominato.", true);
   });
 }
 
