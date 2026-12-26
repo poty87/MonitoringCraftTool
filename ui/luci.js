@@ -5,8 +5,10 @@ const LUCI_MOUSE_FX = { fisso: "Fisso", respiro: "Respiro", ciclo: "Ciclo di col
 const LUCI_BOARD_FX = { "": "Non gestire", fisso: "Fisso", respiro: "Respiro", lampeggio: "Lampeggio", ciclo: "Ciclo di colori", arcobaleno: "Arcobaleno", inseguimento: "Inseguimento", onda: "Onda arcobaleno", spento: "Spento" };
 const LUCI_NO_COLOR = new Set(["", "spento", "ciclo", "arcobaleno", "onda"]);
 // 0 = la decide la scheda madre; le altre le calcola l'app.
+const RAM_FX = { fisso: "Fisso", respiro: "Respiro", lampeggio: "Lampeggio", ciclo: "Ciclo di colori", arcobaleno: "Arcobaleno", inseguimento: "Inseguimento", spento: "Spento" };
 const LUCI_SPEEDS = ["Standard", "Molto lenta", "Lenta", "Media", "Veloce", "Molto veloce"];
 let luciCfg = null, luciStat = null, luciSaving = false, luciDirty = false;
+let ramStat = null, ramAsk = false, ramBusy = false, ramError = "";
 
 const luciOptions = (fx, cur) => Object.entries(fx).map(([k, v]) => `<option value="${k}" ${k === cur ? "selected" : ""}>${v}</option>`).join("");
 
@@ -25,6 +27,20 @@ function luciSection() {
         Per capire cosa c'è su un connettore, dagli un colore e guarda cosa cambia. Poi clicca il nome del connettore per rinominarlo. I connettori su "Non gestire" non vengono toccati.
         Con la velocità "Standard" l'effetto lo esegue la scheda madre; con le altre lo calcola l'app, che deve restare aperta (va bene anche ridotta a icona).
         Quando l'app smette di gestire le luci, resta l'ultimo effetto fino al riavvio del PC.</p>
+    </section>
+    <section class="card" id="sec-ram"><div class="card-head"><h2>RAM</h2><span class="kb-stat" id="ram-stat"></span></div>
+      <label class="chk"><input type="checkbox" id="ram-on"> Gestisci le luci delle RAM con quest'app</label>
+      <div class="unavail-note" id="ram-ask" hidden>
+        <p><b>Prima di attivarle, leggi qui.</b> Le luci delle RAM usano lo stesso canale dei dati di configurazione dei moduli. Con altri programmi è capitato che quei dati si rovinassero
+          e il PC non si avviasse più. Quest'app non scrive mai in quei dati, ne salva una copia e controlla che dopo l'attivazione siano identici, ma il rischio non è zero.</p>
+        <p>Chiudi prima gli altri programmi che leggono o colorano le RAM (Armoury Crate, OpenRGB, CPU-Z...).</p>
+        <div class="row-btns"><button class="primary" id="ram-yes">Ho capito, attiva</button><button id="ram-no">Annulla</button></div>
+      </div>
+      <div id="ram-body"></div>
+      <div class="prof-msg" id="ram-msg"></div>
+      <p class="help">Funziona con le RAM DDR4 con controller ENE (per esempio G.Skill Trident Z RGB) su schede madri AMD Ryzen. Tutti i moduli con le luci ricevono gli stessi colori.
+        Gli effetti li eseguono i moduli. I colori non restano nella loro memoria: l'app li rimanda all'avvio e dopo una sospensione.
+        Le copie dei dati dei moduli sono in <b>%ProgramData%\\MonitoringCraftTool\\copia-ram</b>.</p>
     </section>`;
 }
 
@@ -64,7 +80,66 @@ function initLuci() {
     else s.canali[id] = { velocita: 0, colore: "#ffffff", ...s.canali[id], effetto: e.target.value };
     luciCommit();
   });
+  $("ram-on").addEventListener("change", (e) => {
+    ramError = "";
+    ramAsk = e.target.checked;
+    if (!ramAsk) { luciCfg.ram.gestita = false; luciSave(); }
+    renderRam();
+  });
+  $("ram-no").addEventListener("click", () => { ramAsk = false; renderRam(); });
+  $("ram-yes").addEventListener("click", ramActivate);
+  $("ram-body").addEventListener("input", (e) => {
+    const r = luciCfg.ram, i = e.target.dataset.led;
+    if (e.target.id === "ram-color") {
+      r.colori = r.colori.map(() => e.target.value);
+      document.querySelectorAll("#ram-body [data-led]").forEach((x) => { x.value = e.target.value; });
+    } else if (i) r.colori[i] = e.target.value;
+    else if (e.target.id === "ram-lum") r.luminosita = +e.target.value;
+    else return;
+    luciSave();
+  });
+  $("ram-body").addEventListener("change", (e) => {
+    if (e.target.id === "ram-fx") luciCfg.ram.effetto = e.target.value;
+    else if (e.target.id === "ram-vel") luciCfg.ram.velocita = +e.target.value;
+    else return;
+    renderRam();
+    luciSave();
+  });
   if (luciCfg) renderLuci();
+}
+
+/** Prima attivazione: si salva solo se l'app ha controllato che i dati dei moduli non sono cambiati. */
+async function ramActivate() {
+  ramAsk = false; ramBusy = true; ramError = "";
+  renderRam();
+  try {
+    await api.invoke("ram_activate", { config: { ...luciCfg.ram, gestita: true } });
+    luciCfg.ram.gestita = true;
+    luciSave();
+  } catch (e) { ramError = String(e); }
+  ramBusy = false;
+  ramStat = await api.invoke("ram_status").catch(() => null);
+  renderRam();
+}
+
+function renderRam() {
+  if (!$("sec-ram") || !luciCfg?.ram) return;
+  const r = luciCfg.ram, noColor = LUCI_NO_COLOR.has(r.effetto), bad = ramError || (r.gestita && ramStat?.ok === false ? ramStat.msg : "");
+  $("ram-stat").textContent = r.gestita && ramStat?.ok ? ramStat.msg : "";
+  $("ram-on").checked = r.gestita || ramAsk || ramBusy;
+  $("ram-on").disabled = ramBusy;
+  $("ram-ask").hidden = !ramAsk;
+  $("ram-body").inert = !r.gestita;
+  $("ram-body").classList.toggle("kb-off", !r.gestita);
+  $("ram-msg").className = `prof-msg${bad ? " bad" : ""}`;
+  $("ram-msg").textContent = ramBusy ? "Copio e controllo i dati dei moduli, qualche secondo..." : bad ? `Luci delle RAM non applicate: ${bad}` : "";
+  $("ram-body").innerHTML = `<div class="kb-tools luci-row">
+      <label>Effetto <select id="ram-fx">${luciOptions(RAM_FX, r.effetto)}</select></label>
+      ${noColor ? "" : `<label>Colore <input type="color" id="ram-color" value="${r.colori[0]}"></label>`}
+      ${r.effetto === "fisso" ? `<label>Per LED ${r.colori.map((c, i) => `<input type="color" data-led="${i}" value="${c}" title="LED ${i + 1}">`).join("")}</label>` : ""}
+      ${["fisso", "spento"].includes(r.effetto) ? "" : `<label>Velocità <select id="ram-vel">${LUCI_SPEEDS.slice(1).map((v, i) => `<option value="${i + 1}" ${i + 1 === r.velocita ? "selected" : ""}>${v}</option>`).join("")}</select></label>`}
+      ${noColor ? "" : `<label>Luminosità <input type="range" id="ram-lum" min="0" max="100" step="5" value="${r.luminosita}"></label>`}
+    </div>`;
 }
 
 /** Legge configurazione e dispositivi collegati (chiamata mentre la scheda Luci e' aperta). */
@@ -72,12 +147,16 @@ async function luciRefresh() {
   luciCfg ??= await api.invoke("luci_get").catch(() => null);
   const before = JSON.stringify(luciStat);
   luciStat = await api.invoke("luci_status").catch((e) => ({ mouse_errore: String(e), scheda_errore: String(e) }));
+  const ram = JSON.stringify(ramStat);
+  ramStat = await api.invoke("ram_status").catch(() => null);
+  if (ram !== JSON.stringify(ramStat)) renderRam();
   if (luciCfg && (before !== JSON.stringify(luciStat) || !$("mouse-body")?.childElementCount)) renderLuci();
 }
 function luciLoaded(cfg) { luciCfg = cfg; renderLuci(); }
 
 function renderLuci() {
   if (!$("sec-mouse") || !luciCfg) return;
+  renderRam();
   const m = luciCfg.mouse, s = luciCfg.scheda, mouse = luciStat?.mouse, board = luciStat?.scheda;
   const head = (id, dev, on, err, text, none) => {
     $(`${id}-stat`).textContent = text;

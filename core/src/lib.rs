@@ -21,6 +21,7 @@ pub mod logger;
 pub mod luci;
 pub mod memchat;
 pub mod nvapi;
+pub mod ram;
 pub mod sources;
 
 use serde::Serialize;
