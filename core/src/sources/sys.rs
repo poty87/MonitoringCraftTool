@@ -221,7 +221,8 @@ pub struct StrataServer {
     pub host: String,
     pub port: u16,
     pub key: Option<String>,
-    /// Avviato da Unsloth Studio (percorso dentro .unsloth\studio\engines)
+    /// Lanciato da Unsloth Studio (configurazione in .unsloth\studio\engines\strata\run). Il programma
+    /// da solo non basta: lo Strata installato da Studio si puo' avviare anche fuori da Studio.
     pub studio: bool,
 }
 
@@ -275,7 +276,7 @@ pub fn strata_server_from_args(pid: u32, args: &[String]) -> Option<StrataServer
         host,
         port,
         key: strata_api_key(args),
-        studio: low.iter().any(|a| a.contains("/.unsloth/studio/")),
+        studio: low.iter().any(|a| a.contains("/.unsloth/studio/engines/strata/run/")),
     })
 }
 
@@ -394,7 +395,19 @@ mod tests {
             "-m", "serve.server", "--engine", "strata", "--config", cfg.to_str().unwrap(), "--host", "127.0.0.1", "--port", "56360",
         ]);
         let s = super::strata_server_from_args(7, &args).unwrap();
-        assert_eq!((s.port, s.key.as_deref(), s.studio), (56360, Some("abc123"), true));
+        assert_eq!((s.port, s.key.as_deref(), s.studio), (56360, Some("abc123"), false));
+        // Lanciato da Studio: la configurazione sta nella cartella run.
+        let run = a(&[
+            "python.exe", "-m", "serve.server", "--engine", "strata", "--config",
+            r"C:\Users\x\.unsloth\studio\engines\strata\run\start-1\Strata\launch\m.json", "--port", "56361",
+        ]);
+        assert!(super::strata_server_from_args(7, &run).unwrap().studio);
+        // Installato da Studio ma avviato a parte (run-<modello>.bat, local_llm.py).
+        let ext = a(&[
+            "python.exe", r"C:\Users\x\.unsloth\studio\engines\strata\env-1\components\control\0.1.96\serve\server.py", "--engine", "strata",
+            "--config", r"C:\Users\x\.unsloth\studio\engines\strata\env-1\install\strata-m.json", "--port", "8080",
+        ]);
+        assert!(!super::strata_server_from_args(7, &ext).unwrap().studio);
         assert!(super::strata_server_from_args(7, &a(&["python.exe", "-m", "serve.server", "--engine", "vllm"])).is_none());
         assert!(super::strata_server_from_args(7, &a(&["llama-server", "--port", "8080"])).is_none());
         let bat = a(&["python.exe", r"D:\s\serve\server.py", "--engine", "strata", "--port", "8080"]);

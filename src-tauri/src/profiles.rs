@@ -189,9 +189,27 @@ pub struct IaPreset {
     pub nota: String,
     /// Opzioni di /v1/load (quantizzazione, contesto, cache KV, argomenti di llama.cpp...).
     pub opzioni: serde_json::Map<String, serde_json::Value>,
+    /// Sezione "external" del profilo: il modello lo avvia local_llm.py fuori da Studio (es. Strata
+    /// sulla porta 8080). Si conserva cosi' com'e'.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external: Option<serde_json::Value>,
+    /// Modello visto in /health dopo l'ultimo avvio riuscito di un profilo "external".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub servito: String,
+}
+
+impl IaPreset {
+    /// Il modello servito da Strata e' quello di questo profilo "external".
+    fn serves(&self, served: &str) -> bool {
+        self.external.as_ref().is_some_and(|e| self.servito == served || localai::strata::external_serves(e, &[&self.nome, &self.modello], served))
+    }
 }
 
 impl ModeConfig {
+    /// Configurazione scelta, se e' di quelle avviate fuori da Studio.
+    pub fn ia_external(&self) -> Option<&IaPreset> {
+        self.preset.iter().find(|p| !self.ia_preset.is_empty() && p.nome == self.ia_preset && p.external.is_some())
+    }
     /// Nome da mostrare per il modello caricato dalla modalita' IA.
     pub fn ia_label(&self, m: &localai::StudioModel) -> String {
         if self.ia_preset.is_empty() { m.nome.clone() } else { format!("{} ({})", m.nome, self.ia_preset) }
@@ -376,10 +394,10 @@ pub fn set_ia_choice(preset: Option<String>, model: Option<String>, engine: Opti
     let mut c = modes();
     if let Some(name) = preset.filter(|n| !n.is_empty()) {
         let p = c.preset.iter().find(|p| p.nome == name).cloned().ok_or(format!("Configurazione non trovata: {name}"))?;
+        c.ia_motore = if p.external.is_some() { "strata" } else { "studio" }.into();
         c.ia_preset = p.nome;
         c.ia_modello = p.modello;
         c.ia_opzioni = p.opzioni;
-        c.ia_motore = "studio".into();
     } else {
         c.ia_preset.clear();
         c.ia_modello = model.unwrap_or_default().trim().to_string();
@@ -404,12 +422,18 @@ pub fn import_presets(path: Option<String>) -> Result<ModeConfig, String> {
     let mut c = modes();
     let mut n = 0;
     for (nome, p) in obj {
-        let Some(modello) = p.get("model").and_then(|m| m.as_str()) else { continue };
+        let external = p.get("external").filter(|e| e.is_object()).cloned();
+        let model = p.get("model").or_else(|| external.as_ref()?.get("model")).and_then(|m| m.as_str());
+        // Un profilo "external" puo' non avere un modello di Studio: si usa il suo nome.
+        let Some(modello) = model.or(external.is_some().then_some(nome.as_str())) else { continue };
+        let servito = c.preset.iter().find(|x| x.nome == *nome && x.external == external).map(|x| x.servito.clone()).unwrap_or_default();
         let preset = IaPreset {
             nome: nome.clone(),
             modello: modello.to_string(),
             nota: p.get("note").and_then(|x| x.as_str()).unwrap_or("").to_string(),
             opzioni: p.get("load").and_then(|l| l.as_object()).cloned().unwrap_or_default(),
+            external,
+            servito,
         };
         if let Some(old) = c.preset.iter_mut().find(|x| x.nome == *nome) {
             *old = preset;
@@ -423,6 +447,7 @@ pub fn import_presets(path: Option<String>) -> Result<ModeConfig, String> {
     }
     // Se la scelta attuale e' un preset aggiornato, si prendono le opzioni nuove.
     if let Some(p) = c.preset.iter().find(|p| p.nome == c.ia_preset).cloned() {
+        c.ia_motore = if p.external.is_some() { "strata" } else { "studio" }.into();
         c.ia_modello = p.modello;
         c.ia_opzioni = p.opzioni;
     }
@@ -578,6 +603,9 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
     if cfg.ia_modello.is_empty() {
         return Err("Scegli prima il modello della modalità IA in Regolazioni > IA locale.".into());
     }
+    if let Some(preset) = cfg.ia_external() {
+        return mode_ai_external(ui, preset);
+    }
     let engine = motore(&cfg.ia_motore).to_string();
     let label = motore_label(&engine);
     // 1) il programma che serve il modello
@@ -602,16 +630,7 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
             }
         }
     }
-    // Supermemory (se c'e' su questo PC) lavora insieme al modello.
-    if localai::supermemory_installed()
-        && !localai::port_open(localai::SUPERMEMORY_PORT)
-        && localai::find_processes(Some("supermemory-server"), &[]).is_empty()
-    {
-        p("Avvio Supermemory...");
-        if let Err(e) = start_supermemory() {
-            avvisi.push(e);
-        }
-    }
+    ensure_supermemory(&p, &mut avvisi);
     // 2) il modello e' ancora installato?
     p(&format!("Leggo i modelli di {label}..."));
     let models = match engine.as_str() {
@@ -648,28 +667,8 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
             return Ok((with_notes(format!("{}{con} è già caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true));
         }
     }
-    if !loaded.is_empty() {
-        let names: Vec<String> = loaded.iter().map(|(e, i)| format!("{i} ({})", motore_label(e))).collect();
-        let q = format!(
-            "È già caricato {}.\n\nSostituirlo con {}? (Se qualcuno lo sta usando, per esempio una traduzione in corso, il lavoro si interrompe.)",
-            names.join(", "),
-            model.nome
-        );
-        if !ui.ask(T_AI, &q) {
-            return Ok(("Modalità IA annullata: il modello caricato resta quello di prima.".into(), false));
-        }
-        let mut engines: Vec<&str> = loaded.iter().map(|(e, _)| e.as_str()).collect();
-        engines.dedup();
-        for e in engines {
-            // Unsloth Studio sostituisce da solo il modello durante il caricamento.
-            if e == "studio" && engine == "studio" {
-                continue;
-            }
-            p(&format!("Scarico i modelli di {}...", motore_label(e)));
-            if let Err(err) = unload_engine(e) {
-                avvisi.push(err);
-            }
-        }
+    if !replace_loaded(ui, &p, &loaded, &model.nome, engine == "studio", &mut avvisi) {
+        return Ok((T_AI_ANNULLATA.into(), false));
     }
     // 4) caricamento
     match engine.as_str() {
@@ -689,6 +688,134 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
         }
     }
     Ok((with_notes(format!("{}{con} caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true))
+}
+
+const T_AI_ANNULLATA: &str = "Modalità IA annullata: il modello caricato resta quello di prima.";
+
+/// Supermemory (se c'e' su questo PC) lavora insieme al modello: si accende se e' spento.
+fn ensure_supermemory(p: &dyn Fn(&str), avvisi: &mut Vec<String>) {
+    if localai::supermemory_installed()
+        && !localai::port_open(localai::SUPERMEMORY_PORT)
+        && localai::find_processes(Some("supermemory-server"), &[]).is_empty()
+    {
+        p("Avvio Supermemory...");
+        if let Err(e) = start_supermemory() {
+            avvisi.push(e);
+        }
+    }
+}
+
+/// Se ci sono modelli caricati chiede se sostituirli e li scarica; false = l'utente ha detto no.
+/// Con `skip_studio` quelli di Studio restano: li toglie chi carica il modello nuovo.
+fn replace_loaded(ui: &dyn ModeUi, p: &dyn Fn(&str), loaded: &[(String, String)], nuovo: &str, skip_studio: bool, avvisi: &mut Vec<String>) -> bool {
+    if loaded.is_empty() {
+        return true;
+    }
+    let names: Vec<String> = loaded.iter().map(|(e, i)| format!("{i} ({})", motore_label(e))).collect();
+    let q = format!(
+        "È già caricato {}.\n\nSostituirlo con {nuovo}? (Se qualcuno lo sta usando, per esempio una traduzione in corso, il lavoro si interrompe.)",
+        names.join(", ")
+    );
+    if !ui.ask(T_AI, &q) {
+        return false;
+    }
+    let mut engines: Vec<&str> = loaded.iter().map(|(e, _)| e.as_str()).collect();
+    engines.dedup();
+    for e in engines {
+        if e == "studio" && skip_studio {
+            continue;
+        }
+        p(&format!("Scarico i modelli di {}...", motore_label(e)));
+        if let Err(err) = unload_engine(e) {
+            avvisi.push(err);
+        }
+    }
+    true
+}
+
+/// Modalita' IA con un profilo "external" (es. nemochonk-strata): il modello non e' tra quelli di
+/// Studio. Lo avvia local_llm.py, che libera Studio e accende Strata; poi si controlla /health.
+fn mode_ai_external(ui: &dyn ModeUi, preset: &IaPreset) -> Result<(String, bool), String> {
+    let p = |t: &str| set_phase("ia", ui, t);
+    let mut avvisi: Vec<String> = Vec::new();
+    let port = localai::strata::external_port(preset.external.as_ref().unwrap_or(&serde_json::Value::Null));
+    ensure_supermemory(&p, &mut avvisi);
+    p("Controllo i modelli caricati...");
+    if localai::strata::model(port).is_some_and(|m| preset.serves(&m)) {
+        return Ok((with_notes(format!("{} con Strata è già caricato: i modelli locali sono pronti.", preset.nome), &avvisi), true));
+    }
+    if !replace_loaded(ui, &p, &all_loaded(), &preset.nome, true, &mut avvisi) {
+        return Ok((T_AI_ANNULLATA.into(), false));
+    }
+    let log = run_local_llm(&preset.nome, &p)?;
+    p("Controllo che Strata risponda...");
+    let t = Instant::now();
+    let served = loop {
+        if let Some(m) = localai::strata::model(port) {
+            break m;
+        }
+        if t.elapsed() > Duration::from_secs(300) {
+            return Err(format!("local_llm.py ha finito ma Strata non risponde sulla porta {port}. Registro: {}", log.display()));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    };
+    // La prossima volta si riconosce anche se il profilo non dice con che nome Strata lo serve.
+    let mut c = modes();
+    if let Some(x) = c.preset.iter_mut().find(|x| x.nome == preset.nome) {
+        x.servito = served.clone();
+        let _ = save_modes(&c);
+    }
+    Ok((with_notes(format!("{} caricato con Strata ({served}, porta {port}): i modelli locali sono pronti.", preset.nome), &avvisi), true))
+}
+
+/// Esegue `python local_llm.py load --profile <nome>` senza finestra e aspetta che finisca; ritorna il
+/// registro. L'uscita va su file e non in una pipe: Strata la eredita e la terrebbe aperta per sempre.
+fn run_local_llm(profile: &str, p: &dyn Fn(&str)) -> Result<PathBuf, String> {
+    let dir = user_home().join(".claude").join("local-llm");
+    let script = dir.join("local_llm.py");
+    if !script.is_file() {
+        return Err(format!("Non trovo {}: serve per avviare la configurazione {profile}.", script.display()));
+    }
+    let _ = std::fs::create_dir_all(app_dir());
+    let log = app_dir().join("local-llm.log");
+    let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    p(&format!("Avvio {profile} con local_llm.py..."));
+    let mut child = hidden(Command::new("python").arg(&script).args(["load", "--profile", profile]))
+        .current_dir(&dir)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONUNBUFFERED", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .spawn()
+        .map_err(|e| format!("Impossibile avviare python (serve per local_llm.py): {e}"))?;
+    let last = || {
+        let b = std::fs::read(&log).unwrap_or_default();
+        let t = String::from_utf8_lossy(&b).into_owned();
+        t.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(|l| l.chars().take(200).collect::<String>()).unwrap_or_default()
+    };
+    let t = Instant::now();
+    let mut shown = String::new();
+    loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            if st.success() {
+                return Ok(log);
+            }
+            return Err(format!("local_llm.py non è riuscito ad avviare {profile}: {} Registro: {}", last(), log.display()));
+        }
+        // La prima volta Strata puo' dover scaricare il modello.
+        if t.elapsed() > Duration::from_secs(3600) {
+            localai::kill_tree(child.id());
+            return Err(format!("local_llm.py non ha finito entro 1 ora. Registro: {}", log.display()));
+        }
+        let l = last();
+        if !l.is_empty() && l != shown {
+            p(&format!("{profile}: {l}"));
+            shown = l;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 fn with_notes(mut msg: String, notes: &[String]) -> String {
@@ -737,7 +864,7 @@ fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
         // carica con Strata (e' lo stesso modello, solo staccato da Studio): niente domanda.
         let ai_strata = motore(&cfg.ia_motore) == "studio" && cfg.studio_motori.values().any(|e| e == "strata");
         let is_ai = |(e, id): &(String, String)| {
-            (e == "strata" && ai_strata)
+            (e == "strata" && (ai_strata || cfg.ia_external().is_some_and(|p| p.serves(id))))
                 || (*e == motore(&cfg.ia_motore) && (cfg.ia_model().is_some_and(|m| m.matches(id)) || (!cfg.ia_modello.is_empty() && *id == cfg.ia_modello)))
         };
         if !loaded.iter().all(is_ai) {

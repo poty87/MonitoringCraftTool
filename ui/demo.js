@@ -179,6 +179,7 @@
       { motore: "ollama", path: "llama3.2:3b", nome: "llama3.2:3b", model_id: "llama3.2:3b", formato: "ollama" }],
     preset: [
       { nome: "qwen4-studio", modello: "unsloth/Qwen4-35B-A3B-GGUF", nota: "Predefinito: Hermes, Supermemory, uso diretto.", opzioni: { gguf_variant: "UD-IQ4_XS", max_seq_length: 131072, cache_type_kv: "q8_0", n_parallel: 2, llama_extra_args: ["--fit-target", "768", "--temp", "0.6"] } },
+      { nome: "nemochonk-strata", modello: "nemochonk-ultra", nota: "", opzioni: {}, external: { engine: "strata", port: 8080 } },
       { nome: "gemma31-traduzioni", modello: "unsloth/gemma-4-31B-it-GGUF", nota: "Traduzioni.", opzioni: { gguf_variant: "IQ4_XS", max_seq_length: 16384, cache_type_kv: "f16", n_parallel: 1, llama_extra_args: ["--spec-draft-n-max", "8"] } }] };
   const demoGpu = { attivo: "Profilo 2", profili: [
     { nome: "Profilo 1", max_mhz: 1980, max_mv: 925, power_limit: 100, mem_offset: 600, punti: [] },
@@ -247,7 +248,7 @@
         case "system_caps": return { windows: true, nvidia: true, afterburner: true, studio: true, ollama: true, lmstudio: false, strata: true, supermemory: true };
         case "modes_set_ia": {
           const p = demoModes.preset.find((x) => x.nome === a.preset);
-          if (p) { demoModes.ia_preset = p.nome; demoModes.ia_modello = p.modello; demoModes.ia_opzioni = { ...p.opzioni }; }
+          if (p) { demoModes.ia_preset = p.nome; demoModes.ia_motore = p.external ? "strata" : "studio"; demoModes.ia_modello = p.modello; demoModes.ia_opzioni = { ...p.opzioni }; }
           else { demoModes.ia_preset = ""; demoModes.ia_modello = a.model ?? ""; demoModes.ia_motore = a.engine ?? "studio"; demoModes.ia_opzioni = {}; }
           return { ...demoModes, running: null };
         }

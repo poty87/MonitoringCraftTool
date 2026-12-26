@@ -101,6 +101,9 @@ La pagina **Regolazioni** ha quattro schede: **Overclock GPU** (profili, curva, 
   contesto, cache KV, argomenti di llama.cpp). Se è caricato un altro modello chiede prima di sostituirlo.
   Se nell'ingranaggio di Studio il modello usa il motore **Strata** (o la configurazione ha `"engine": "strata"`),
   viene caricato con Strata: valgono variante e contesto, non le opzioni di llama.cpp.
+  Una configurazione con la sezione `external` non si cerca tra i modelli di Studio: l'app esegue
+  `python %USERPROFILE%\.claude\local-llm\local_llm.py load --profile <nome>` e poi controlla `/health` di Strata (porta 8080
+  se non indicata; registro in `%APPDATA%\MonitoringCraftTool\local-llm.log`).
   Serve la chiave API di Studio nella variabile utente `UNSLOTH_API_KEY`. Si possono scegliere anche i modelli di
   **Ollama** (avviato con `ollama serve` se è spento) e di **LM Studio** (caricati con il suo comando `lms`).
 - **Modalità gioco**: aspetta che Supermemory finisca di salvare (massimo 10 minuti, poi chiede), scarica i modelli da Studio, Ollama e LM Studio
