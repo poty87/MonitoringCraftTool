@@ -340,3 +340,5 @@ details.others[open] > summary { margin-bottom: 10px; }
 .kb-swatches button { width: 26px; height: 26px; padding: 0; border-radius: 6px; border: 1px solid var(--text-secondary); }
 .kb-swatches button:disabled, .kb-tools input:disabled { opacity: .35; cursor: default; }
 input[type=color] { width: 38px; height: 26px; padding: 2px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+.kb-key.unset span { background: transparent; color: #8a8a8a; box-shadow: none; border: 1px dashed #555; }
+.kb-key.unset.sel span { border: 0; box-shadow: inset 0 0 0 3px var(--accent); }

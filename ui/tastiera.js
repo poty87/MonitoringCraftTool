@@ -73,8 +73,10 @@ function kbSchema() {
   if (!l || l % 100 === 8) return "it";
   return Math.floor(l / 100) === 2 ? "uk" : "us";
 }
+// La tastiera non permette di leggere i colori: un tasto senza colore e' "non impostato",
+// l'app non gli manda nulla e lo disegna tratteggiato.
 function kbNewProfile(nome, from) {
-  return { nome, luminosita: from?.luminosita ?? 100, tasti: from ? { ...from.tasti } : Object.fromEntries(kbKeys(kbSchema()).map((k) => [k.code, "#ffffff"])) };
+  return { nome, luminosita: from?.luminosita ?? 100, tasti: { ...from?.tasti } };
 }
 /** Configurazione letta dal disco o ripristinata da un backup. */
 function kbLoaded(cfg) {
@@ -101,11 +103,13 @@ function kbSection() {
         <span class="kb-count" id="kb-count"></span>
         <span class="kb-swatches" id="kb-swatches">${KB_COLORS.map((c) => `<button data-c="${c}" style="background:${c}" title="${c === "#000000" ? "Spento" : c}" aria-label="${c === "#000000" ? "Spento" : c}"></button>`).join("")}</span>
         <label>Altro colore <input type="color" id="kb-color" value="#ffffff"></label>
+        <button id="kb-clear" title="L'app smette di mandare un colore a questi tasti">Togli il colore</button>
         <label>Luminosità <input type="range" id="kb-lum" min="0" max="100" step="5"> <span id="kb-lum-v"></span></label>
         <button id="kb-undo">Annulla</button>
       </div>
       <div class="prof-msg" id="kb-msg"></div>
       <p class="help">Clicca un tasto, oppure trascina un riquadro o usa i bottoni qui sopra per prenderne più di uno (Ctrl + clic aggiunge o toglie), poi scegli il colore.
+        I tasti tratteggiati non sono impostati: la tastiera non permette di leggere i suoi colori, quindi l'app non li conosce e non li tocca.
         Ogni modifica va subito sulla tastiera e si salva da sola. Se i colori cambiano da soli, chiudi Armoury Crate e Aura Creator: comandano la stessa tastiera.</p>
       <details class="gp-adv"><summary>Avanzate</summary>
         <div class="row-btns"><label>Schema dei tasti <select id="kb-schema"><option value="">Automatico</option><option value="it">Italiano</option><option value="uk">Inglese UK (Invio alto)</option><option value="us">Inglese US (Invio largo)</option></select></label></div>
@@ -150,14 +154,13 @@ async function initKeyboard() {
   $("kb-color").addEventListener("change", () => { kbBatch = false; });
   $("kb-lum").addEventListener("input", (e) => { kbSnapshot(); kbProf().luminosita = +e.target.value; kbCommit(); });
   $("kb-lum").addEventListener("change", () => { kbBatch = false; });
+  $("kb-clear").addEventListener("click", () => { kbPaint(null); kbBatch = false; });
   $("kb-undo").addEventListener("click", () => {
     const last = kbUndo.pop(); if (!last) return;
     Object.assign(kbProf(), last); kbCommit();
   });
   $("kb-schema").addEventListener("change", (e) => {
     kbCfg.schema = e.target.value;
-    // I tasti che lo schema precedente non aveva partono bianchi.
-    for (const p of kbCfg.profili) for (const k of kbKeys(kbSchema())) p.tasti[k.code] ??= "#ffffff";
     kbSel.clear(); kbCommit();
   });
   $("kb-boot").addEventListener("click", async () => {
@@ -247,9 +250,10 @@ function renderKb() {
 function paintKb() {
   const p = kbProf(); if (!p || !$("kb-board")) return;
   $("kb-board").querySelectorAll("[data-k]").forEach((el) => {
-    const c = p.tasti[el.dataset.k] ?? "#000000";
-    el.firstElementChild.style.background = c;
-    el.firstElementChild.style.color = kbTextOn(c);
+    const c = p.tasti[el.dataset.k];
+    el.classList.toggle("unset", !c);
+    el.firstElementChild.style.background = c ?? "";
+    el.firstElementChild.style.color = c ? kbTextOn(c) : "";
     el.classList.toggle("sel", kbSel.has(+el.dataset.k));
     el.setAttribute("aria-pressed", kbSel.has(+el.dataset.k));
   });
@@ -257,7 +261,8 @@ function paintKb() {
   $("kb-count").textContent = n === 0 ? "Nessun tasto selezionato" : n === 1 ? "1 tasto selezionato" : `${n} tasti selezionati`;
   $("kb-swatches").querySelectorAll("button").forEach((b) => (b.disabled = !n));
   $("kb-color").disabled = !n;
-  if (n) $("kb-color").value = p.tasti[[...kbSel][0]] ?? "#000000";
+  if (n) $("kb-color").value = p.tasti[[...kbSel][0]] ?? "#ffffff";
+  $("kb-clear").disabled = ![...kbSel].some((c) => p.tasti[c]);
   $("kb-lum-v").textContent = `${p.luminosita}%`;
   $("kb-undo").disabled = !kbUndo.length;
 }
@@ -319,7 +324,7 @@ function kbPaint(color) {
   if (!kbSel.size) return;
   kbSnapshot();
   const p = kbProf();
-  for (const c of kbSel) p.tasti[c] = color;
+  for (const c of kbSel) { if (color) p.tasti[c] = color; else delete p.tasti[c]; }
   paintKb();
   kbSave();
 }
