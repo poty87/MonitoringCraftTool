@@ -4,6 +4,8 @@ const LUCI_ZONES = ["Logo", "Rotella", "Base"];
 const LUCI_MOUSE_FX = { fisso: "Fisso", respiro: "Respiro", ciclo: "Ciclo di colori", onda: "Onda arcobaleno", reattivo: "Reattivo ai clic", cometa: "Cometa" };
 const LUCI_BOARD_FX = { "": "Non gestire", fisso: "Fisso", respiro: "Respiro", lampeggio: "Lampeggio", ciclo: "Ciclo di colori", arcobaleno: "Arcobaleno", inseguimento: "Inseguimento", onda: "Onda arcobaleno", spento: "Spento" };
 const LUCI_NO_COLOR = new Set(["", "spento", "ciclo", "arcobaleno", "onda"]);
+// 0 = la decide la scheda madre; le altre le calcola l'app.
+const LUCI_SPEEDS = ["Standard", "Molto lenta", "Lenta", "Media", "Veloce", "Molto veloce"];
 let luciCfg = null, luciStat = null, luciSaving = false, luciDirty = false;
 
 const luciOptions = (fx, cur) => Object.entries(fx).map(([k, v]) => `<option value="${k}" ${k === cur ? "selected" : ""}>${v}</option>`).join("");
@@ -21,6 +23,7 @@ function luciSection() {
       <div class="prof-msg" id="luci-msg"></div>
       <p class="help">Comprende le luci della scheda madre e quello che è collegato ai suoi connettori RGB (strisce, waterblock, ventole).
         Per capire cosa c'è su un connettore, dagli un colore e guarda cosa cambia. Poi clicca il nome del connettore per rinominarlo. I connettori su "Non gestire" non vengono toccati.
+        Con la velocità "Standard" l'effetto lo esegue la scheda madre; con le altre lo calcola l'app, che deve restare aperta (va bene anche ridotta a icona).
         Quando l'app smette di gestire le luci, resta l'ultimo effetto fino al riavvio del PC.</p>
     </section>`;
 }
@@ -55,9 +58,10 @@ function initLuci() {
       if (v) s.nomi[named] = v; else delete s.nomi[named];
       return luciCommit();
     }
+    if (e.target.dataset.vel) { s.canali[e.target.dataset.vel].velocita = +e.target.value; return luciCommit(); }
     if (!id) return;
     if (!e.target.value) { delete s.canali[id]; if (id === "scheda" && !luciStat?.scheda?.rgb_separati) delete s.canali.rgb; }
-    else s.canali[id] = { colore: s.canali[id]?.colore ?? "#ffffff", effetto: e.target.value };
+    else s.canali[id] = { velocita: 0, colore: "#ffffff", ...s.canali[id], effetto: e.target.value };
     luciCommit();
   });
   if (luciCfg) renderLuci();
@@ -99,7 +103,8 @@ function renderLuci() {
     const c = s.canali[id];
     return `<div class="kb-tools luci-row"><span class="luci-name">${id === "scheda" || id === "chipset" ? name : `<input type="text" data-name="${id}" maxlength="40" value="${esc(s.nomi?.[id] ?? "")}" placeholder="${name}" title="Clicca per dare un nome">`}<small>${s.nomi?.[id] ? name : sub}</small></span>
       <label>Effetto <select data-fx="${id}">${luciOptions(none ? { ...LUCI_BOARD_FX, "": none } : LUCI_BOARD_FX, c?.effetto ?? "")}</select></label>
-      ${LUCI_NO_COLOR.has(c?.effetto ?? "") ? "" : `<label>Colore <input type="color" data-color="${id}" value="${c.colore || "#ffffff"}"></label>`}</div>`;
+      ${LUCI_NO_COLOR.has(c?.effetto ?? "") ? "" : `<label>Colore <input type="color" data-color="${id}" value="${c.colore || "#ffffff"}"></label>`}
+      ${["", "fisso", "spento"].includes(c?.effetto ?? "") ? "" : `<label>Velocità <select data-vel="${id}">${LUCI_SPEEDS.map((v, i) => `<option value="${i}" ${i === (c.velocita ?? 0) ? "selected" : ""}>${v}</option>`).join("")}</select></label>`}</div>`;
   };
   const fixed = s.canali.scheda;
   $("board-body").innerHTML = !board ? "" : [
