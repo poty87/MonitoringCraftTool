@@ -166,7 +166,7 @@ fn pins_count(v: &serde_json::Value) -> usize {
 }
 
 /// Scrive in un file temporaneo e poi lo rinomina: il file non resta mai a meta'.
-fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
+pub fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     let tmp = path.with_extension("json.tmp");
     let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;

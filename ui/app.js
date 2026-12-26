@@ -987,6 +987,7 @@ const REG_TABS = [
   { id: "oc", label: "Overclock GPU", sections: ["sec-gp", "sec-vf", "sec-gpu"] },
   { id: "cool", label: "Raffreddamento", sections: ["sec-fans"] },
   { id: "ia", label: "IA locale", sections: ["sec-modes", "sec-forget"] },
+  { id: "kb", label: "Tastiera", sections: ["sec-kb"] },
 ];
 let regTab = localStorage.getItem("mct-reg-tab") || "oc";
 // Divide la pagina in schede: ogni scheda mostra solo le sue sezioni, nell'ordine indicato.
@@ -1004,6 +1005,7 @@ function showRegTab() {
   view.querySelectorAll(".reg-tabs [data-reg]").forEach((b) => b.classList.toggle("on", b.dataset.reg === regTab));
   view.querySelectorAll("[data-reg-group]").forEach((el) => el.classList.toggle("reg-off", el.dataset.regGroup !== regTab));
   if (regTab === "oc") drawVf();
+  if (regTab === "kb") kbRefresh();
   if (regTab === "ia" && modeState) refreshIaModels(false);
   if (regTab === "ia" && !mcLoaded && window.mcLoad && sysCaps?.supermemory !== false) window.mcLoad();
 }
@@ -1124,7 +1126,8 @@ function renderProfiles() {
       <canvas id="vf-chart" class="vf-chart" width="900" height="320"></canvas>
       <div class="help" id="vf-info"></div>
       <p class="help">Il grafico confronta la curva attiva nel driver con quella di un profilo: i tuoi profili, la curva di fabbrica o quelli trovati in Afterburner.</p>
-    </section>`;
+    </section>
+    ${kbSection()}`;
   buildRegTabs();
   const say = (id, t, ok) => { const m = $(id); m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; };
   view.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", async () => {
@@ -1173,6 +1176,7 @@ function renderProfiles() {
   initVf();
   initGpuProfiles();
   initForget();
+  initKeyboard();
 }
 
 // ------------------------------------------------------------------ profili GPU
@@ -1891,5 +1895,6 @@ $("upd-badge").addEventListener("click", () => setTab("settings"));
   api.listen("profiles", (ev) => { profState = ev.payload; updateProfiles(); });
   api.listen("modes", (ev) => { modeState = ev.payload; updateProfiles(); });
   api.listen("gpu-profiles", (ev) => { gpCfg = ev.payload; renderGpuProfiles(); });
+  api.listen("keyboard", (ev) => kbLoaded(ev.payload));
   api.listen("fans", (ev) => { fanCfg = ev.payload; renderFanButtons(); });
 })();

@@ -13,6 +13,7 @@
 pub mod fans;
 pub mod gpupower;
 pub mod history;
+pub mod keyboard;
 pub mod localai;
 pub mod logger;
 pub mod memchat;
