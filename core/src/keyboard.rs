@@ -119,6 +119,8 @@ pub struct KbInfo {
 pub struct KbStatus {
     pub tastiera: Option<KbInfo>,
     pub errore: Option<String>,
+    /// Il servizio luci di ASUS e' attivo e puo' riscrivere i suoi colori sopra i nostri.
+    pub conflitto: bool,
 }
 
 #[cfg(windows)]
@@ -282,7 +284,7 @@ fn serve(cmd: Cmd, dev: &mut Option<hw::Device>, error: &mut Option<String>) {
             if dev.is_none() {
                 *error = ensure(dev).err();
             }
-            let _ = tx.send(KbStatus { tastiera: dev.as_ref().map(|d| d.info.clone()), errore: error.clone() });
+            let _ = tx.send(KbStatus { tastiera: dev.as_ref().map(|d| d.info.clone()), errore: error.clone(), ..Default::default() });
         }
         Cmd::BootColor(c, tx) => {
             let _ = tx.send(push(dev, &boot_color_packets(c)));

@@ -10,6 +10,7 @@
 //! - `sources::nvml`: driver NVIDIA (GPU)
 //! - `sources::llm`: Ollama, LM Studio, llama.cpp
 
+pub mod aura;
 pub mod fans;
 pub mod gpupower;
 pub mod history;

@@ -125,7 +125,8 @@ bottone o dal menu della tray; chiudendo l'app le ventole tornano al BIOS. Va di
 In Regolazioni > Tastiera si colorano i tasti delle **ASUS TUF Gaming K7 e K3** sullo schema della tastiera, uno alla volta o a gruppi,
 senza Armoury Crate né Aura Creator. I profili si salvano da soli in `%APPDATA%\MonitoringCraftTool\tastiera.json` e sono compresi nei backup.
 Finché l'app è aperta rimanda i colori alla tastiera ogni 5 secondi, quindi tornano da soli dopo un riavvio (con "Avvia con il computer"),
-una sospensione o se si scollega la tastiera. I comandi USB sono quelli documentati dal progetto [OpenRGB](https://openrgb.org).
+una sospensione o se si scollega la tastiera. I tasti senza un colore scelto non vengono toccati.
+La tastiera non permette di leggere i colori: **Importa i colori da ASUS** li prende dall'ultimo effetto salvato da Aura Creator. I comandi USB sono quelli documentati dal progetto [OpenRGB](https://openrgb.org).
 
 ### Curva tensione/frequenza della GPU
 

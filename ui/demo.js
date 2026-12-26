@@ -275,7 +275,8 @@
         case "gpu_profile_apply": demoGpu.attivo = a.nome; return a.nome ? `${a.nome} applicato: 127 punti della curva, limite di potenza 100% (350 W)` : "Curva di fabbrica ripristinata, limite di potenza 100% (350 W)";
         case "keyboard_get": return structuredClone(demoKb);
         case "keyboard_save": demoKb = structuredClone(a.config); return;
-        case "keyboard_status": return { tastiera: { nome: "ASUS TUF Gaming K7", layout: 208, firmware: "01.00.05" }, errore: null };
+        case "keyboard_status": return { tastiera: { nome: "ASUS TUF Gaming K7", layout: 208, firmware: "01.00.53" }, errore: null, conflitto: true };
+        case "keyboard_import": return { 0: "#ff0000", 133: "#00ff00", 140: "#00ff00", 141: "#00ff00", 149: "#00ff00" };
         case "keyboard_boot_color": return;
         case "mode_apply":
           demoModes.attiva = a.mode;

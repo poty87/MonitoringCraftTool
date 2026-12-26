@@ -93,9 +93,10 @@ function kbSection() {
     <label class="chk"><input type="checkbox" id="kb-on"> Gestisci i colori con quest'app</label>
     <div id="kb-body">
       <div class="unavail-note" id="kb-auto" hidden>"Avvia con il computer" è spento: dopo un riavvio i colori tornano solo quando apri l'app. <button id="kb-auto-on">Attivalo</button></div>
+      <div class="unavail-note" id="kb-conf" hidden>Il servizio luci di ASUS (<b>LightingService</b>) è attivo: può riscrivere i suoi colori sopra questi e far lampeggiare i tasti.</div>
       <div class="fan-edit-head">
         <label>Profilo <select id="kb-prof"></select></label>
-        <button id="kb-new">Nuovo profilo</button><button id="kb-ren">Rinomina</button><button id="kb-del">Elimina</button>
+        <button id="kb-new">Nuovo profilo</button><button id="kb-ren">Rinomina</button><button id="kb-del">Elimina</button><button id="kb-imp">Importa i colori da ASUS</button>
       </div>
       <div class="kb-groups" id="kb-groups">${KB_GROUPS.map(([n], i) => `<button data-g="${i}">${n}</button>`).join("")}<button id="kb-none">Deseleziona</button></div>
       <div class="kb-board" id="kb-board"></div>
@@ -135,6 +136,7 @@ async function initKeyboard() {
     kbCfg.attivo = `Profilo ${n}`; kbUndo = []; kbCommit();
     kbSay("Nuovo profilo, copiato da quello che stavi usando.", true);
   });
+  $("kb-imp").addEventListener("click", () => kbImport(false));
   $("kb-ren").addEventListener("click", kbRename);
   $("kb-del").addEventListener("click", () => {
     if (kbCfg.profili.length < 2) { kbSay("È l'unico profilo: creane un altro prima di eliminarlo.", false); return; }
@@ -175,6 +177,20 @@ async function initKeyboard() {
 }
 const kbSay = (t, ok) => { const m = $("kb-msg"); if (m) { m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; } };
 
+/** Crea (o aggiorna) il profilo con i colori salvati da Aura Creator. La prima volta parte da solo e in silenzio. */
+async function kbImport(first) {
+  const nome = "Colori ASUS";
+  let tasti;
+  try { tasti = await api.invoke("keyboard_import"); }
+  catch (e) { if (!first) kbSay(String(e), false); return; }
+  const old = kbCfg.profili.find((p) => p.nome === nome);
+  if (first) kbCfg.profili = [];
+  if (old) old.tasti = tasti; else kbCfg.profili.push({ nome, luminosita: 100, tasti });
+  kbCfg.attivo = nome; kbUndo = [];
+  if (first) renderKb(); else kbCommit();
+  kbSay(`Colori di ${Object.keys(tasti).length} tasti presi dall'ultimo effetto di Aura Creator.`, true);
+}
+
 function kbRename() {
   const p = kbProf(), box = $("kb-prof").parentElement;
   if (box.querySelector("input")) return;
@@ -203,7 +219,11 @@ async function kbRefresh() {
   kbReading = false;
   const before = kbSchema();
   kbStat = st;
-  if (cfg) kbLoaded(cfg);
+  if (cfg) {
+    const first = !cfg.profili.length;
+    kbLoaded(cfg);
+    if (first) await kbImport(true);
+  }
   else if (kbSchema() !== before) renderKb();
   renderKbStatus();
   kbCheckAutostart();
@@ -217,6 +237,7 @@ function renderKbStatus() {
   const s = $("kb-stat"); if (!s) return;
   const k = kbStat?.tastiera;
   s.textContent = k ? `${k.nome}${k.firmware ? ` · firmware ${k.firmware}` : ""}` : "";
+  $("kb-conf").hidden = !kbStat?.conflitto || !kbCfg?.gestita;
   const note = $("kb-note");
   note.hidden = !!k && !kbStat.errore;
   note.textContent = k ? `La tastiera non accetta i colori: ${kbStat?.errore}`

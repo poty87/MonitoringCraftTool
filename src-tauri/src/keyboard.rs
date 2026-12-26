@@ -60,7 +60,14 @@ pub fn keyboard_save(config: KbConfig) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn keyboard_status() -> Result<KbStatus, String> {
-    request(Cmd::Status).await
+    let conflitto = tauri::async_runtime::spawn_blocking(mct_core::aura::service_running).await.unwrap_or(false);
+    Ok(KbStatus { conflitto, ..request(Cmd::Status).await? })
+}
+
+/// Colori dell'ultimo effetto di Aura Creator / Armoury Crate (codice del LED -> colore).
+#[tauri::command]
+pub fn keyboard_import() -> Result<std::collections::BTreeMap<u8, String>, String> {
+    mct_core::aura::import()
 }
 
 #[tauri::command]

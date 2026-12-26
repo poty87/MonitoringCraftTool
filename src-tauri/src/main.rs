@@ -1144,6 +1144,7 @@ fn main() {
             keyboard::keyboard_get,
             keyboard::keyboard_save,
             keyboard::keyboard_status,
+            keyboard::keyboard_import,
             keyboard::keyboard_boot_color
         ])
         .build(tauri::generate_context!())
