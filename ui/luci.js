@@ -50,7 +50,7 @@ function initLuci() {
   $("board-body").addEventListener("change", (e) => {
     const id = e.target.dataset.fx; if (!id) return;
     const s = luciCfg.scheda;
-    if (!e.target.value) { delete s.canali[id]; if (id === "scheda") delete s.canali.rgb; }
+    if (!e.target.value) { delete s.canali[id]; if (id === "scheda" && !luciStat?.scheda?.rgb_separati) delete s.canali.rgb; }
     else s.canali[id] = { colore: s.canali[id]?.colore ?? "#ffffff", effetto: e.target.value };
     luciCommit();
   });
@@ -98,7 +98,8 @@ function renderLuci() {
   const fixed = s.canali.scheda;
   $("board-body").innerHTML = !board ? "" : [
     board.fissi ? row("scheda", "Scheda madre", `${board.fissi - board.rgb} luci integrate`) : "",
-    board.rgb && fixed && !LUCI_NO_COLOR.has(fixed.effetto)
+    board.rgb_separati ? row("rgb", "Connettori RGB a 12 V", "strisce non indirizzabili")
+      : board.rgb && fixed && !LUCI_NO_COLOR.has(fixed.effetto)
       ? `<div class="kb-tools luci-row"><span class="luci-name">Connettori RGB a 12 V<small>stesso effetto della scheda madre</small></span>
           <label>Colore <input type="color" data-color="rgb" value="${s.canali.rgb?.colore || fixed.colore || "#ffffff"}"></label></div>` : "",
     ...Array.from({ length: board.argb }, (_, i) => row(`argb${i + 1}`, `Connettore ARGB ${i + 1}`, "strisce, waterblock o ventole")),

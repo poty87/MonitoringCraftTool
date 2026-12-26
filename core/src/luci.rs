@@ -50,8 +50,8 @@ impl Default for Channel {
 pub struct BoardConfig {
     pub gestita: bool,
     pub luminosita: u8,
-    /// "scheda" (luci integrate), "rgb" (connettori a 12 V, stesso effetto della scheda ma colore
-    /// proprio), "argb1", "argb2"... Un canale assente non viene toccato.
+    /// "scheda" (luci integrate), "rgb" (connettori a 12 V; se il controller non li separa hanno
+    /// l'effetto della scheda ma colore proprio), "argb1", "argb2"... Un canale assente non viene toccato.
     pub canali: BTreeMap<String, Channel>,
 }
 
@@ -114,31 +114,48 @@ pub struct BoardInfo {
     pub rgb: u8,
     /// Connettori per strisce indirizzabili.
     pub argb: u8,
+    /// I connettori a 12 V hanno un effetto proprio.
+    pub rgb_separati: bool,
+    /// Canali delle luci integrate (e dei connettori a 12 V, se non separati).
     #[serde(skip)]
-    fixed_channel: u8,
+    fixed_channels: Vec<u8>,
+    #[serde(skip)]
+    rgb_channels: Vec<u8>,
     #[serde(skip)]
     argb_channels: Vec<u8>,
 }
 
 impl BoardInfo {
-    /// `table`: tabella di configurazione del controller; `channels`: canali che dichiara (numero, tipo).
-    fn new(firmware: String, table: &[u8], channels: &[(u8, u8)]) -> Self {
+    /// `table`: tabella di configurazione del controller; `channels`: canali che dichiara (numero, tipo, posizione).
+    fn new(firmware: String, table: &[u8], channels: &[(u8, u8, u8)]) -> Self {
         let (fissi, argb) = (table[0x1B], table[0x02]);
         let rgb = if table[0x1D] <= fissi { table[0x1D] } else { 0 };
         // Tipo 0x1n = luci fisse, 0x2n = connettore indirizzabile n.
-        let fixed = channels.iter().find(|(_, t)| t & 0xF0 == 0x10).map(|c| c.0);
-        let headers: Option<Vec<u8>> = (0..argb).map(|i| channels.iter().find(|(_, t)| *t == 0x20 | i).map(|c| c.0)).collect();
-        let (fixed_channel, argb_channels) = match (fixed, headers) {
-            (Some(f), Some(h)) => (f, h),
-            (None, Some(h)) if fissi == 0 && !h.is_empty() => (0, h),
+        let fixed: Vec<_> = channels.iter().filter(|c| c.1 & 0xF0 == 0x10).collect();
+        let headers: Option<Vec<u8>> = (0..argb).map(|i| channels.iter().find(|c| c.1 == 0x20 | i).map(|c| c.0)).collect();
+        // Alcuni controller (AULA3-6K75-0222) hanno un canale per ogni LED: l'effetto va mandato a tutti.
+        // La posizione 0x11 indica i connettori a 12 V.
+        let (strips, board): (Vec<_>, Vec<_>) = fixed.iter().partition(|c| c.2 == 0x11);
+        let rgb_separati = rgb > 0 && strips.len() == usize::from(rgb) && !board.is_empty();
+        let numbers = |v: &[&(u8, u8, u8)]| v.iter().map(|c| c.0).collect::<Vec<_>>();
+        let mut rgb_channels = vec![];
+        let (fixed_channels, argb_channels) = match headers {
+            Some(h) if !fixed.is_empty() || (fissi == 0 && !h.is_empty()) => {
+                if rgb_separati {
+                    rgb_channels = numbers(&strips);
+                    (numbers(&board), h)
+                } else {
+                    (numbers(&fixed), h)
+                }
+            }
             // Il controller non li dichiara: prima le strisce sugli AR32, altrimenti prima la scheda.
-            _ if firmware.starts_with("AULA3-AR32") => (argb, (0..argb).collect()),
+            _ if firmware.starts_with("AULA3-AR32") => (vec![argb], (0..argb).collect()),
             _ => {
                 let first = u8::from(fissi > 0);
-                (0, (first..first + argb).collect())
+                (vec![0], (first..first + argb).collect())
             }
         };
-        Self { firmware, fissi, rgb, argb, fixed_channel, argb_channels }
+        Self { firmware, fissi, rgb, argb, rgb_separati: !rgb_channels.is_empty(), fixed_channels, rgb_channels, argb_channels }
     }
 }
 
@@ -146,7 +163,7 @@ pub fn board_packets(c: &BoardConfig, info: &BoardInfo) -> Vec<Packet> {
     let mut out = vec![];
     let color = |ch: &Channel| parse_hex(&ch.colore).map_or([0; 3], |rgb| scale(rgb, c.luminosita));
     // `35 canale 00 00 effetto`, poi `36 maschera 00` + colori: ogni LED ha un bit e tre byte.
-    let mut send = |channel: u8, ch: &Channel, leds: Vec<(u8, [u8; 3])>| {
+    let mut send = |channels: &[u8], ch: &Channel, leds: Vec<(u8, [u8; 3])>| {
         let mode = match ch.effetto.as_str() {
             "spento" => 0,
             "fisso" => 1,
@@ -166,19 +183,25 @@ pub fn board_packets(c: &BoardConfig, info: &BoardInfo) -> Vec<Packet> {
             p[at..at + 3].copy_from_slice(&rgb);
         }
         p[2..4].copy_from_slice(&mask.to_be_bytes());
-        out.push(packet(REPORT, &[0x35, channel, 0, 0, mode]));
+        out.extend(channels.iter().map(|n| packet(REPORT, &[0x35, *n, 0, 0, mode])));
         out.push(p);
     };
+    let first_strip = info.fissi - info.rgb;
+    if info.rgb_separati {
+        if let Some(ch) = c.canali.get("rgb") {
+            send(&info.rgb_channels, ch, (first_strip..info.fissi).map(|i| (i, color(ch))).collect());
+        }
+    }
     if info.fissi > 0 {
         if let Some(ch) = c.canali.get("scheda") {
             let strip = color(c.canali.get("rgb").unwrap_or(ch));
-            let first_strip = info.fissi - info.rgb;
-            send(info.fixed_channel, ch, (0..info.fissi).map(|i| (i, if i < first_strip { color(ch) } else { strip })).collect());
+            let last = if info.rgb_separati { first_strip } else { info.fissi };
+            send(&info.fixed_channels, ch, (0..last).map(|i| (i, if i < first_strip { color(ch) } else { strip })).collect());
         }
     }
     for (i, channel) in info.argb_channels.iter().enumerate() {
         if let Some(ch) = c.canali.get(&format!("argb{}", i + 1)) {
-            send(*channel, ch, vec![(info.fissi + i as u8, color(ch))]);
+            send(&[*channel], ch, vec![(info.fissi + i as u8, color(ch))]);
         }
     }
     out
@@ -196,7 +219,7 @@ fn open_board() -> Result<Option<(Hid, BoardInfo)>, String> {
     for n in 0..16 {
         hid.write(&packet(REPORT, &[0x31, n]))?;
         match hid.ask(&packet(REPORT, &[0xB1]), &[REPORT, 0x31, n]) {
-            Some(r) if r[3] != 0 => channels.push((n, r[3])),
+            Some(r) if r[3] != 0 => channels.push((n, r[3], r[6])),
             _ => break,
         }
     }
@@ -338,11 +361,32 @@ mod tests {
     #[test]
     fn board_channels() {
         let b = BoardInfo::new("AULA3-6K75".into(), &table(8, 2, 2), &[]);
-        assert_eq!((b.fixed_channel, b.argb_channels), (0, vec![1, 2]));
+        assert_eq!((b.fixed_channels, b.argb_channels), (vec![0], vec![1, 2]));
         let b = BoardInfo::new("AULA3-AR32-0304".into(), &table(8, 2, 3), &[]);
-        assert_eq!((b.fixed_channel, b.argb_channels), (3, vec![0, 1, 2]));
-        let b = BoardInfo::new("X".into(), &table(8, 2, 2), &[(0, 0x10), (1, 0x11), (3, 0x20), (4, 0x21)]);
-        assert_eq!((b.fixed_channel, b.argb_channels), (0, vec![3, 4]));
+        assert_eq!((b.fixed_channels, b.argb_channels), (vec![3], vec![0, 1, 2]));
+        let b = BoardInfo::new("X".into(), &table(8, 2, 2), &[(0, 0x10, 5), (1, 0x11, 3), (3, 0x20, 0x25), (4, 0x21, 0x25)]);
+        assert_eq!((b.fixed_channels, b.argb_channels, b.rgb_separati), (vec![0, 1], vec![3, 4], false));
+    }
+
+    /// Risposte vere di una ROG STRIX X570-E: un canale per ogni LED, 6 e 7 sono i connettori a 12 V.
+    #[test]
+    fn board_one_channel_per_led() {
+        let position = [5, 5, 5, 3, 3, 3, 0x11, 0x11];
+        let mut list: Vec<_> = (0u8..8).map(|n| (n, 0x10, position[usize::from(n)])).collect();
+        list.extend([(8, 0x20, 0x25), (9, 0x21, 0x25)]);
+        let b = BoardInfo::new("AULA3-6K75-0222".into(), &table(8, 2, 2), &list);
+        assert_eq!((&b.fixed_channels[..], &b.rgb_channels[..], &b.argb_channels[..]), (&[0, 1, 2, 3, 4, 5][..], &[6, 7][..], &[8, 9][..]));
+        let mut c = BoardConfig::default();
+        c.canali.insert("rgb".into(), Channel { effetto: "respiro".into(), colore: "#010203".into() });
+        let p = board_packets(&c, &b);
+        assert_eq!(p.len(), 3);
+        assert_eq!((p[0][..6].to_vec(), p[1][2]), (vec![0xEC, 0x35, 6, 0, 0, 2], 7));
+        assert_eq!(p[2][..4], [0xEC, 0x36, 0, 0b1100_0000]);
+        assert_eq!(p[2][23..29], [1, 2, 3, 1, 2, 3]);
+        c.canali.insert("scheda".into(), Channel { effetto: "fisso".into(), colore: "#040506".into() });
+        let p = board_packets(&c, &b);
+        assert_eq!(p.len(), 3 + 7);
+        assert_eq!(p[9][..4], [0xEC, 0x36, 0, 0b11_1111]);
     }
 
     #[test]
