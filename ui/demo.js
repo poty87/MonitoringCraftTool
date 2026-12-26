@@ -188,7 +188,7 @@
     { nome: "Profilo 5", max_mhz: 1845, max_mv: 875, power_limit: 70, mem_offset: 600, punti: [] }] };
   const demoFans = { attivo: "Silenzioso", profili: [{ nome: "Silenzioso", ventole: {} }, { nome: "Gaming", ventole: {} }] };
   let demoKb = { gestita: true, attivo: "Gioco", schema: "", profili: [] };
-  let demoLuci = { mouse: { gestito: true, effetto: "fisso", colori: ["#ff0000", "", "#00a0ff"], luminosita: 100, velocita: 50 }, scheda: { gestita: true, luminosita: 100, canali: { scheda: { effetto: "fisso", colore: "#ff5000" }, argb1: { effetto: "arcobaleno", colore: "#ffffff" } } } };
+  let demoLuci = { mouse: { gestito: true, effetto: "fisso", colori: ["#ff0000", "", "#00a0ff"], luminosita: 100, velocita: 50 }, scheda: { gestita: true, luminosita: 100, canali: { scheda: { effetto: "fisso", colore: "#ff5000" }, argb1: { effetto: "arcobaleno", colore: "#ffffff" } }, nomi: { argb1: "Ventole e waterblock" } } };
   let alarmRules = [];
   const alarmState = new Map();
 

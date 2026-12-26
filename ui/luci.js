@@ -20,7 +20,7 @@ function luciSection() {
       <div id="board-body"></div>
       <div class="prof-msg" id="luci-msg"></div>
       <p class="help">Comprende le luci della scheda madre e quello che è collegato ai suoi connettori RGB (strisce, waterblock, ventole).
-        Per capire cosa c'è su un connettore, dagli un colore e guarda cosa cambia. I connettori su "Non gestire" non vengono toccati.
+        Per capire cosa c'è su un connettore, dagli un colore e guarda cosa cambia. Poi clicca il nome del connettore per rinominarlo. I connettori su "Non gestire" non vengono toccati.
         Quando l'app smette di gestire le luci, resta l'ultimo effetto fino al riavvio del PC.</p>
     </section>`;
 }
@@ -48,8 +48,14 @@ function initLuci() {
     luciSave();
   });
   $("board-body").addEventListener("change", (e) => {
-    const id = e.target.dataset.fx; if (!id) return;
-    const s = luciCfg.scheda;
+    const s = luciCfg.scheda, named = e.target.dataset.name, id = e.target.dataset.fx;
+    if (named) {
+      const v = e.target.value.trim();
+      s.nomi ??= {};
+      if (v) s.nomi[named] = v; else delete s.nomi[named];
+      return luciCommit();
+    }
+    if (!id) return;
     if (!e.target.value) { delete s.canali[id]; if (id === "scheda" && !luciStat?.scheda?.rgb_separati) delete s.canali.rgb; }
     else s.canali[id] = { colore: s.canali[id]?.colore ?? "#ffffff", effetto: e.target.value };
     luciCommit();
@@ -91,7 +97,7 @@ function renderLuci() {
 
   const row = (id, name, sub) => {
     const c = s.canali[id];
-    return `<div class="kb-tools luci-row"><span class="luci-name">${name}<small>${sub}</small></span>
+    return `<div class="kb-tools luci-row"><span class="luci-name">${id === "scheda" ? name : `<input type="text" data-name="${id}" maxlength="40" value="${esc(s.nomi?.[id] ?? "")}" placeholder="${name}" title="Clicca per dare un nome">`}<small>${s.nomi?.[id] ? name : sub}</small></span>
       <label>Effetto <select data-fx="${id}">${luciOptions(LUCI_BOARD_FX, c?.effetto ?? "")}</select></label>
       ${LUCI_NO_COLOR.has(c?.effetto ?? "") ? "" : `<label>Colore <input type="color" data-color="${id}" value="${c.colore || "#ffffff"}"></label>`}</div>`;
   };

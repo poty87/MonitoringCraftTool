@@ -53,11 +53,13 @@ pub struct BoardConfig {
     /// "scheda" (luci integrate), "rgb" (connettori a 12 V; se il controller non li separa hanno
     /// l'effetto della scheda ma colore proprio), "argb1", "argb2"... Un canale assente non viene toccato.
     pub canali: BTreeMap<String, Channel>,
+    /// Nomi dati dall'utente ai connettori, solo per l'interfaccia.
+    pub nomi: BTreeMap<String, String>,
 }
 
 impl Default for BoardConfig {
     fn default() -> Self {
-        Self { gestita: false, luminosita: 100, canali: BTreeMap::new() }
+        Self { gestita: false, luminosita: 100, canali: BTreeMap::new(), nomi: BTreeMap::new() }
     }
 }
 
@@ -314,7 +316,9 @@ pub fn run(rx: Receiver<Cmd>, config: LuciConfig) {
             match m {
                 Cmd::Config(c) => {
                     mouse_changed |= c.mouse != config.mouse;
-                    board_changed |= c.scheda != config.scheda;
+                    // Rinominare un connettore non deve far ripartire gli effetti.
+                    let old = &config.scheda;
+                    board_changed |= (c.scheda.gestita, c.scheda.luminosita, &c.scheda.canali) != (old.gestita, old.luminosita, &old.canali);
                     config = c;
                 }
                 Cmd::Status(tx) => {
