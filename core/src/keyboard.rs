@@ -17,8 +17,11 @@ use std::time::{Duration, SystemTime};
 
 /// Ogni quanto si rimandano i colori: 7 pacchetti, costo trascurabile.
 const REFRESH: Duration = Duration::from_secs(5);
-/// Se la tastiera non c'e' si riprova piu' di rado: cercarla interroga tutti i dispositivi HID.
+/// Tastiera appena scollegata: si cerca spesso per il primo minuto, poi piu' di rado, perche'
+/// cercarla interroga tutti i dispositivi HID.
 const RETRY: Duration = Duration::from_secs(2);
+const RETRY_SLOW: Duration = Duration::from_secs(10);
+const FAST_TRIES: u32 = 30;
 /// Un'attesa piu' lunga di cosi' vuol dire che il PC era in sospensione.
 const SLEPT: Duration = Duration::from_secs(20);
 const LEDS_PER_PACKET: usize = 15;
@@ -224,15 +227,22 @@ pub fn run(rx: Receiver<Cmd>, config: KbConfig) {
     let mut error: Option<String> = None;
     let mut apply = true;
     let mut changed = true;
+    let mut missing = 0;
     loop {
         if apply {
             if let Some(p) = config.active() {
                 error = keep(&mut dev, p, changed).err();
             }
         }
+        missing = if dev.is_some() { 0 } else { u32::saturating_add(missing, 1) };
+        let wait = match missing {
+            0 => REFRESH,
+            n if n <= FAST_TRIES => RETRY,
+            _ => RETRY_SLOW,
+        };
         let before = SystemTime::now();
         let msg = if config.gestita {
-            match rx.recv_timeout(if dev.is_some() { REFRESH } else { RETRY }) {
+            match rx.recv_timeout(wait) {
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
