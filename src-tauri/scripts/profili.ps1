@@ -150,6 +150,17 @@ function Register-Tasks {
             $sd = $t.GetSecurityDescriptor(0xF)
             if ($sd -notmatch '\(A;;GRGX;;;AU\)') { $t.SetSecurityDescriptor($sd + '(A;;GRGX;;;AU)', 0) }
         } catch { Log "Permessi attivita' GpuProfilo: $($_.Exception.Message)" }
+
+        # Avvio all'accesso: la voce Run del registro puo' restare minuti in coda dietro agli altri
+        # programmi. Il programma esce subito se "Avvia con il computer" e' spento.
+        try {
+            $act = New-ScheduledTaskAction -Execute $exe.FullName -Argument '--autostart --autostart-task' -WorkingDirectory $instDir
+            $trigger = New-ScheduledTaskTrigger -AtLogOn
+            $trigger.Delay = 'PT3S'
+            $user = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
+            $as = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Parallel -Priority 5
+            Register-ScheduledTask -TaskName ($TaskPrefix + 'Avvio') -Action $act -Trigger $trigger -Principal $user -Settings $as -Force | Out-Null
+        } catch { Log "Attivita' Avvio: $($_.Exception.Message)" }
     } else { Log "Programma non trovato in ${instDir}: profili GPU non disponibili" }
     Log 'Attivita'' pianificate registrate'
 }
@@ -158,7 +169,7 @@ try {
     switch ($Action) {
         'Install' { Register-Tasks }
         'Uninstall' {
-            foreach ($a in $Actions + @('GpuProfilo')) { Unregister-ScheduledTask -TaskName ($TaskPrefix + $a) -Confirm:$false -ErrorAction SilentlyContinue }
+            foreach ($a in $Actions + @('GpuProfilo', 'Avvio')) { Unregister-ScheduledTask -TaskName ($TaskPrefix + $a) -Confirm:$false -ErrorAction SilentlyContinue }
             try { $s = Read-State; if ($s.gpu_fissa) { Unlock-Gpu } } catch {}
             Remove-Item -Recurse -Force $Root -ErrorAction SilentlyContinue
         }

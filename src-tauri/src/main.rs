@@ -879,7 +879,12 @@ fn main() {
     }
     let app = tauri::Builder::default()
         // Una sola istanza: riaprendo il programma si mostra la finestra gia' aperta.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // All'accesso arrivano due avvii, dall'attivita' pianificata e dalla voce Run: il secondo non apre nulla.
+            if !args.iter().any(|a| a == "--autostart") {
+                show_main(app);
+            }
+        }))
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--autostart"])))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
@@ -895,6 +900,10 @@ fn main() {
         })
         .setup(|app| {
             let from_autostart = std::env::args().any(|a| a == "--autostart");
+            // L'attivita' pianificata c'e' sempre; decide la scelta "Avvia con il computer".
+            if std::env::args().any(|a| a == "--autostart-task") && !autostart_enabled(app.handle()) {
+                std::process::exit(0);
+            }
             // Le modalita' gioco/IA non ripartono mai da sole: le avvia l'utente.
             profiles::clear_active_mode();
             create_tray(app.handle())?;
