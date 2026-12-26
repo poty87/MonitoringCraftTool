@@ -454,7 +454,10 @@ pub fn run(rx: Receiver<Cmd>, config: LuciConfig) {
             checked = Some(Instant::now());
         }
         if config.mouse.gestito && (check || mouse_changed) {
-            mouse.keep(mouse_changed, |_| mouse_packets(&config.mouse));
+            // I colori fissi si rimandano a ogni controllo, nel caso un altro programma li abbia cambiati
+            // (il servizio luci ASUS all'avvio); un effetto invece ripartirebbe da capo.
+            let resend = mouse_changed || config.mouse.effetto == "fisso";
+            mouse.keep(resend, |_| mouse_packets(&config.mouse));
         }
         let animated = config.scheda.gestita && config.scheda.canali.values().any(|c| c.period().is_some());
         if config.scheda.gestita && (check || board_changed) {
