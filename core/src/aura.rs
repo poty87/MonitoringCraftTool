@@ -5,6 +5,7 @@
 //! - `effectList/effect`: colore dell'effetto (`initColor`, HSL con valori 0-1)
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 const K7: &str = "0B0518AA";
 /// La griglia dei LED di ASUS ha 23 colonne; la tastiera usa invece colonna * 8 + riga.
@@ -17,10 +18,15 @@ pub fn service_running() -> bool {
     s.processes().values().any(|p| p.name().eq_ignore_ascii_case("LightingService.exe"))
 }
 
-pub fn import() -> Result<BTreeMap<u8, String>, String> {
-    let base = std::env::var_os("ProgramFiles(x86)").ok_or("Disponibile solo su Windows")?;
-    let file = std::path::Path::new(&base).join("LightingService").join("script").join("LastScript.xml");
-    let xml = std::fs::read_to_string(&file).map_err(|_| "Nessun effetto di Aura Creator trovato su questo PC".to_string())?;
+/// Legge l'ultimo effetto dei programmi ASUS; se sono stati disinstallati usa `copy`,
+/// una copia dello stesso file messa da parte prima.
+pub fn import(copy: &Path) -> Result<BTreeMap<u8, String>, String> {
+    let original = std::env::var_os("ProgramFiles(x86)")
+        .map(|base| Path::new(&base).join("LightingService").join("script").join("LastScript.xml"));
+    let xml = original
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .or_else(|| std::fs::read_to_string(copy).ok())
+        .ok_or("Nessun effetto di Aura Creator trovato su questo PC")?;
     let colors = parse(&xml)?;
     if colors.is_empty() {
         return Err("L'ultimo effetto di Aura Creator non contiene colori per i tasti della TUF Gaming K7".into());

@@ -100,7 +100,7 @@ pub async fn keyboard_asus_service(acceso: bool) -> Result<(), String> {
 /// Colori dell'ultimo effetto di Aura Creator / Armoury Crate (codice del LED -> colore).
 #[tauri::command]
 pub fn keyboard_import() -> Result<std::collections::BTreeMap<u8, String>, String> {
-    mct_core::aura::import()
+    mct_core::aura::import(&file().with_file_name("LastScript-copia.xml"))
 }
 
 #[tauri::command]
