@@ -169,7 +169,7 @@ struct Outcome {
     msg: String,
 }
 
-fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
+pub fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

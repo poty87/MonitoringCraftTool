@@ -4,6 +4,7 @@
 //! Non si scrive mai nella loro memoria permanente.
 //! Comandi ricavati dal protocollo documentato dal progetto OpenRGB.
 
+use crate::effetti::{app_only, own_colors, periods, still, Effect};
 use crate::hid::{packet, parse_hex, scale, Hid, Model, Packet, Rgb};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -13,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 const CHECK: Duration = Duration::from_secs(10);
 /// Circa 30 aggiornamenti al secondo per gli effetti calcolati dall'app.
 const FRAME: Duration = Duration::from_millis(33);
+/// Colori calcolati dall'app che non si muovono.
+const STILL: Duration = Duration::from_secs(1);
 
 // ----- configurazione
 
@@ -37,9 +40,15 @@ impl Default for MouseConfig {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Channel {
-    /// "spento", "fisso", "respiro", "lampeggio", "ciclo", "arcobaleno", "inseguimento", "onda"
+    /// "spento", "fisso", "respiro", "lampeggio", "ciclo", "arcobaleno", "inseguimento", "onda" e
+    /// quelli calcolati solo dall'app (vedi `effetti`).
     pub effetto: String,
     pub colore: String,
+    /// Colori usati dall'effetto quando sono piu' di uno; con uno solo vale `colore`.
+    pub colori: Vec<String>,
+    /// LED dopo cui il disegno si ripete sui connettori indirizzabili (0 = 16).
+    pub lunghezza: u8,
+    pub inverso: bool,
     /// 0 = effetto eseguito dalla scheda madre alla sua velocita'; da 1 (molto lento) a 5 (molto
     /// veloce) lo calcola l'app.
     pub velocita: u8,
@@ -47,7 +56,7 @@ pub struct Channel {
 
 impl Default for Channel {
     fn default() -> Self {
-        Self { effetto: "fisso".into(), colore: "#ffffff".into(), velocita: 0 }
+        Self { effetto: "fisso".into(), colore: "#ffffff".into(), colori: vec![], lunghezza: 0, inverso: false, velocita: 0 }
     }
 }
 
@@ -74,6 +83,8 @@ impl Default for BoardConfig {
 pub struct LuciConfig {
     pub mouse: MouseConfig,
     pub scheda: BoardConfig,
+    /// La applica l'attivita' con privilegi, non questo modulo.
+    pub ram: crate::ram::RamConfig,
 }
 
 // ----- mouse
@@ -275,50 +286,30 @@ pub fn board_packets(c: &BoardConfig, info: &BoardInfo) -> Vec<Packet> {
 /// LED mandati a ogni connettore indirizzabile: quelli in piu' non hanno conseguenze.
 const STRIP: usize = 120;
 /// Lunghezza su cui si ripete il disegno degli effetti in movimento.
-const PATTERN: f64 = 16.0;
+const PATTERN: usize = 16;
+const MAX_COLORS: usize = 8;
 
 impl Channel {
-    /// Durata di un ciclo in secondi, se l'effetto lo calcola l'app.
+    /// Durata di un ciclo in secondi, se l'effetto lo calcola l'app: quando il controller non lo
+    /// conosce, non sa usare piu' colori o non sa cambiare velocita'.
     fn period(&self) -> Option<f64> {
-        let table: [f64; 5] = match self.effetto.as_str() {
-            "respiro" => [12.0, 8.0, 5.0, 3.0, 1.5],
-            "lampeggio" => [4.0, 2.5, 1.5, 0.8, 0.5],
-            "ciclo" => [90.0, 45.0, 20.0, 10.0, 5.0],
-            "arcobaleno" | "onda" => [15.0, 9.0, 5.0, 3.0, 1.5],
-            "inseguimento" => [8.0, 5.0, 3.0, 1.8, 1.0],
-            _ => return None,
+        let table = periods(&self.effetto)?;
+        let software = app_only(&self.effetto) || self.colori.len() > 1 || (!still(&self.effetto) && (self.velocita > 0 || self.inverso));
+        let speed = if self.velocita == 0 { 3 } else { usize::from(self.velocita.min(5)) };
+        software.then(|| table[speed - 1])
+    }
+
+    /// `base` e' il colore del LED quando se ne usa uno solo.
+    fn effect(&self, base: Rgb, brightness: u8, length: usize, period: f64) -> Effect<'_> {
+        let palette = if self.colori.len() > 1 {
+            self.colori.iter().take(MAX_COLORS).map(|h| scale(parse_hex(h).unwrap_or([0; 3]), brightness)).collect()
+        } else if own_colors(&self.effetto) {
+            vec![]
+        } else {
+            vec![base]
         };
-        table.get(usize::from(self.velocita).checked_sub(1)?).copied()
+        Effect { name: &self.effetto, palette, brightness, period, length, reverse: self.inverso }
     }
-
-    /// Colore del LED `i` al tempo `t` (secondi).
-    fn color_at(&self, base: Rgb, brightness: u8, i: usize, pattern: f64, period: f64, t: f64) -> Rgb {
-        let phase = (t / period).fract();
-        let along = i as f64 / pattern;
-        let dim = |c: Rgb, k: f64| c.map(|v| (f64::from(v) * k).round() as u8);
-        match self.effetto.as_str() {
-            "respiro" => dim(base, (1.0 - (phase * std::f64::consts::TAU).cos()) / 2.0),
-            "lampeggio" => dim(base, if phase < 0.5 { 1.0 } else { 0.0 }),
-            "ciclo" => scale(hue(phase), brightness),
-            "arcobaleno" => scale(hue(phase + 1.0 - along.fract()), brightness),
-            "onda" => {
-                let wave = (1.0 + ((phase - along) * std::f64::consts::TAU).cos()) / 2.0;
-                dim(scale(hue(t / (period * 6.0)), brightness), wave)
-            }
-            // Una testa luminosa con la scia che sfuma.
-            _ => dim(base, (1.0 - (phase - along).rem_euclid(1.0) * 2.0).max(0.0)),
-        }
-    }
-}
-
-/// Colore pieno per una tinta da 0 a 1 (rosso, verde, blu, rosso).
-fn hue(h: f64) -> Rgb {
-    let h = h.rem_euclid(1.0) * 6.0;
-    let v = |n: f64| {
-        let k = (n + h) % 6.0;
-        (255.0 * (1.0 - k.min(4.0 - k).clamp(0.0, 1.0))).round() as u8
-    };
-    [v(5.0), v(3.0), v(1.0)]
 }
 
 /// Colori degli effetti animati al tempo `t`: `40 canale inizio quanti` + colori, 20 LED alla volta;
@@ -330,13 +321,14 @@ pub fn board_frame(c: &BoardConfig, info: &BoardInfo, t: f64) -> Vec<Packet> {
         let Some(period) = z.ch.period() else { continue };
         if let Some(header) = z.header {
             let base = z.leds[0].1;
-            let colors: Vec<Rgb> = (0..STRIP).map(|i| z.ch.color_at(base, c.luminosita, i, PATTERN, period, t)).collect();
+            let length = if z.ch.lunghezza == 0 { PATTERN } else { usize::from(z.ch.lunghezza) };
+            let effect = z.ch.effect(base, c.luminosita, length, period);
+            let colors: Vec<Rgb> = (0..STRIP).map(|i| effect.color(i, t)).collect();
             direct(&mut out, header, &colors);
         } else {
             let all = fixed.get_or_insert_with(|| vec![[0; 3]; usize::from(info.fissi)]);
-            let n = z.leds.len() as f64;
             for (i, (led, base)) in z.leds.iter().enumerate() {
-                all[usize::from(*led)] = z.ch.color_at(*base, c.luminosita, i, n, period, t);
+                all[usize::from(*led)] = z.ch.effect(*base, c.luminosita, z.leds.len(), period).color(i, t);
             }
         }
     }
@@ -459,7 +451,9 @@ pub fn run(rx: Receiver<Cmd>, config: LuciConfig) {
             let resend = mouse_changed || config.mouse.effetto == "fisso";
             mouse.keep(resend, |_| mouse_packets(&config.mouse));
         }
-        let animated = config.scheda.gestita && config.scheda.canali.values().any(|c| c.period().is_some());
+        let computed = || config.scheda.canali.values().filter(|c| c.period().is_some());
+        let animated = config.scheda.gestita && computed().next().is_some();
+        let frame = if computed().all(|c| still(&c.effetto)) { STILL } else { FRAME };
         if config.scheda.gestita && (check || board_changed) {
             board.keep(board_changed, |info| board_packets(&config.scheda, info));
         }
@@ -467,7 +461,7 @@ pub fn run(rx: Receiver<Cmd>, config: LuciConfig) {
             board.frame(|info| board_frame(&config.scheda, info, start.elapsed().as_secs_f64()));
         }
         // Senza dispositivo non c'e' niente da animare: si aspetta il prossimo controllo.
-        let wait = if animated && board.dev.is_some() { FRAME } else { CHECK };
+        let wait = if animated && board.dev.is_some() { frame } else { CHECK };
         let before = SystemTime::now();
         let mut msg = if config.mouse.gestito || config.scheda.gestita {
             match rx.recv_timeout(wait) {
@@ -595,10 +589,9 @@ mod tests {
 
     #[test]
     fn software_effects() {
-        assert_eq!([hue(0.0), hue(1.0 / 3.0), hue(2.0 / 3.0), hue(1.0 / 6.0)], [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]]);
         let info = BoardInfo::new("AULA3-6K75".into(), &table(4, 0, 2), &[]);
         let mut c = BoardConfig { luminosita: 50, ..Default::default() };
-        let ch = |e: &str, v| Channel { effetto: e.into(), colore: "#c86400".into(), velocita: v };
+        let ch = |e: &str, v| Channel { effetto: e.into(), colore: "#c86400".into(), velocita: v, ..Default::default() };
         c.canali.insert("argb2".into(), ch("respiro", 0));
         assert!(board_frame(&c, &info, 1.0).is_empty()); // velocita' 0 = lo fa il controller
         c.canali.insert("argb2".into(), ch("fisso", 5));
@@ -615,5 +608,26 @@ mod tests {
         let p = board_frame(&c, &info, 0.0);
         assert_eq!((p.len(), p[0][..8].to_vec()), (1, vec![0xEC, 0x40, 0x84, 0, 4, 127, 0, 0]));
         assert_ne!(p[0][5..8], p[0][8..11]);
+    }
+
+    #[test]
+    fn many_colors_are_computed_by_the_app() {
+        let info = BoardInfo::new("AULA3-6K75".into(), &table(4, 0, 2), &[]);
+        let mut c = BoardConfig::default();
+        let mut ch = Channel { colori: vec!["#010101".into(), "#020202".into()], lunghezza: 4, ..Default::default() };
+        c.canali.insert("scheda".into(), ch.clone());
+        c.canali.insert("argb1".into(), ch.clone());
+        assert!(board_packets(&c, &info).iter().all(|p| p[1] == 0x35 && p[5] == DIRECT));
+        let p = board_frame(&c, &info, 0.0);
+        assert_eq!(p[0][5..20], [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 1, 1, 1]);
+        assert_eq!(p[6][..18], [0xEC, 0x40, 0x84, 0, 4, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 0]);
+        // Con un colore solo il fisso resta al controller; gli effetti nuovi mai.
+        ch.colori.truncate(1);
+        assert!(ch.period().is_none());
+        ch.effetto = "stelle".into();
+        assert_eq!(ch.period(), Some(3.0));
+        // Le configurazioni salvate prima non hanno i campi nuovi.
+        let old: Channel = serde_json::from_str(r##"{"effetto":"respiro","colore":"#010203","velocita":2}"##).unwrap();
+        assert_eq!((old.period(), old.colori.len()), (Some(8.0), 0));
     }
 }

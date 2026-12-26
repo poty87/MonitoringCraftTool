@@ -7,6 +7,7 @@ mod keyboard;
 mod lhm;
 mod luci;
 mod profiles;
+mod ram;
 mod settings;
 mod update;
 
@@ -237,6 +238,7 @@ fn backup_restore_files(json: String, state: tauri::State<'_, AppState>, app: ta
     if done.iter().any(|f| f == "luci.json") {
         let c = luci::load();
         let _ = luci::send(mct_core::luci::Cmd::Config(c.clone()));
+        let _ = ram::update(c.ram.clone());
         let _ = app.emit("luci", &c);
     }
     if done.iter().any(|f| f == "gpu-profili.json") {
@@ -872,6 +874,9 @@ fn main() {
     if std::env::args().any(|a| a == "--gpu-apply") {
         std::process::exit(gpuprof::run_elevated());
     }
+    if std::env::args().any(|a| a == "--ram-apply") {
+        std::process::exit(ram::run_elevated());
+    }
     // Attivita' pianificate GpuFissa/GpuAuto: lancia profili.ps1 senza finestra ed esce subito
     // (la sorveglianza di GpuFissa resta nello script e non deve vedere questo processo).
     if let Some(i) = std::env::args().position(|a| a == "--gpu-task") {
@@ -923,6 +928,7 @@ fn main() {
 
             keyboard::start();
             luci::start();
+            ram::start(luci::load().ram);
             let monitor = Monitor::new();
             let info = monitor.system_info();
             let engine = Arc::new(Mutex::new(Engine {
@@ -1047,6 +1053,17 @@ fn main() {
                     let (alarm_status, fire) = e.alarms.check(sample.t, |id| {
                         cat.sensors.iter().position(|s| s.id == id).map(|i| sample.values[i])
                     });
+                    // Luci che seguono la temperatura della CPU.
+                    let cpu_temp = |any: bool| {
+                        cat.sensors.iter().position(|s| {
+                            let name = s.name.to_lowercase();
+                            s.category == "Temperature"
+                                && cat.hardware.iter().any(|h| h.id == s.hw && h.kind == mct_core::kind::CPU)
+                                && (any || name.contains("package") || name.contains("tctl"))
+                        })
+                    };
+                    let value = cpu_temp(false).or_else(|| cpu_temp(true)).map(|i| sample.values[i]).filter(|v| v.is_finite());
+                    mct_core::effetti::set_cpu_temp(value);
                     // Ventole: curva del profilo attivo, inviata a LibreHardwareMonitor.
                     let lhm_ok = sample.sources.iter().any(|s| s.name == "LibreHardwareMonitor" && s.ok);
                     if lhm_ok && !e.lhm_was_ok {
@@ -1174,7 +1191,9 @@ fn main() {
             keyboard::keyboard_boot_color,
             luci::luci_get,
             luci::luci_save,
-            luci::luci_status
+            luci::luci_status,
+            ram::ram_status,
+            ram::ram_activate
         ])
         .build(tauri::generate_context!())
         .expect("errore all'avvio di MonitoringCraftTool");

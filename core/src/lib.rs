@@ -11,6 +11,7 @@
 //! - `sources::llm`: Ollama, LM Studio, llama.cpp
 
 pub mod aura;
+pub mod effetti;
 pub mod fans;
 pub mod gpupower;
 pub mod hid;
@@ -21,6 +22,7 @@ pub mod logger;
 pub mod luci;
 pub mod memchat;
 pub mod nvapi;
+pub mod ram;
 pub mod sources;
 
 use serde::Serialize;

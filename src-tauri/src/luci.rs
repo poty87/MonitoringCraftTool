@@ -42,7 +42,9 @@ pub fn luci_save(config: LuciConfig) -> Result<(), String> {
     }
     let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     crate::settings::atomic_write(&f, &text)?;
-    send(Cmd::Config(config))
+    let ram = config.ram.clone();
+    send(Cmd::Config(config))?;
+    crate::ram::update(ram)
 }
 
 #[tauri::command]

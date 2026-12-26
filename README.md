@@ -131,7 +131,14 @@ La tastiera non permette di leggere i colori: **Importa i colori da ASUS** li pr
 
 La tastiera esegue da sola gli effetti (respiro, onda, reattivo...). Nella stessa scheda si gestiscono le luci del mouse **ASUS ROG Pugio**
 e quelle delle schede madri ASUS con controller **AURA USB** (luci integrate, connettori RGB a 12 V e strisce indirizzabili).
-Gli effetti si rimandano solo quando cambiano o quando il dispositivo si ricollega, e non si scrivono nella sua memoria permanente.
+Per ogni connettore si possono scegliere fino a 8 colori, divisi in gruppi di LED o usati dagli effetti: gradiente, bande, inseguimento, rimbalzo, riempimento,
+cielo stellato, fuoco, temperatura della CPU. Questi li calcola l'app, che deve restare aperta.
+Gli effetti eseguiti dai dispositivi si rimandano solo quando cambiano o quando il dispositivo si ricollega, e non si scrivono nella sua memoria permanente.
+
+Le luci delle **RAM DDR4 con controller ENE** (per esempio G.Skill Trident Z RGB) si gestiscono sulle schede madri AMD Ryzen, dopo una conferma: il controller
+è sullo stesso bus dei dati di configurazione dei moduli (SPD) e un errore può impedire l'avvio del PC. L'app non scrive mai agli indirizzi della SPD, ne salva una copia in
+`%ProgramData%\MonitoringCraftTool\copia-ram` e dopo la prima attivazione controlla che sia rimasta identica. La scrittura passa dall'attività pianificata
+`MonitoringCraftTool - Ram` (il programma con `--ram-apply`) e dal driver PawnIO, con il modulo in `core/pawnio`.
 
 ### Curva tensione/frequenza della GPU
 

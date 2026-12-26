@@ -138,18 +138,21 @@ function Register-Tasks {
             if ($sd -notmatch '\(A;;GRGX;;;AU\)') { $t.SetSecurityDescriptor($sd + '(A;;GRGX;;;AU)', 0) }
         } catch { Log "Permessi attivita' ${a}: $($_.Exception.Message)" }
     }
-    # Profili GPU (curva tensione/frequenza): li applica il programma stesso con --gpu-apply.
+    # Profili GPU (curva tensione/frequenza) e luci delle RAM: li applica il programma stesso.
     if ($exe) {
-        $act = New-ScheduledTaskAction -Execute $exe.FullName -Argument '--gpu-apply' -WorkingDirectory $instDir
-        $gs = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Queue
-        Register-ScheduledTask -TaskName ($TaskPrefix + 'GpuProfilo') -Action $act -Principal $principal -Settings $gs -Force | Out-Null
-        try {
-            $svc = New-Object -ComObject 'Schedule.Service'
-            $svc.Connect()
-            $t = $svc.GetFolder('\').GetTask($TaskPrefix + 'GpuProfilo')
-            $sd = $t.GetSecurityDescriptor(0xF)
-            if ($sd -notmatch '\(A;;GRGX;;;AU\)') { $t.SetSecurityDescriptor($sd + '(A;;GRGX;;;AU)', 0) }
-        } catch { Log "Permessi attivita' GpuProfilo: $($_.Exception.Message)" }
+        foreach ($p in @(@('GpuProfilo', '--gpu-apply'), @('Ram', '--ram-apply'))) {
+            $name = $TaskPrefix + $p[0]
+            $act = New-ScheduledTaskAction -Execute $exe.FullName -Argument $p[1] -WorkingDirectory $instDir
+            $gs = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Queue
+            Register-ScheduledTask -TaskName $name -Action $act -Principal $principal -Settings $gs -Force | Out-Null
+            try {
+                $svc = New-Object -ComObject 'Schedule.Service'
+                $svc.Connect()
+                $t = $svc.GetFolder('\').GetTask($name)
+                $sd = $t.GetSecurityDescriptor(0xF)
+                if ($sd -notmatch '\(A;;GRGX;;;AU\)') { $t.SetSecurityDescriptor($sd + '(A;;GRGX;;;AU)', 0) }
+            } catch { Log "Permessi attivita' $($p[0]): $($_.Exception.Message)" }
+        }
 
         # Avvio all'accesso: la voce Run del registro puo' restare minuti in coda dietro agli altri
         # programmi. Il programma esce subito se "Avvia con il computer" e' spento.
@@ -169,7 +172,7 @@ try {
     switch ($Action) {
         'Install' { Register-Tasks }
         'Uninstall' {
-            foreach ($a in $Actions + @('GpuProfilo', 'Avvio')) { Unregister-ScheduledTask -TaskName ($TaskPrefix + $a) -Confirm:$false -ErrorAction SilentlyContinue }
+            foreach ($a in $Actions + @('GpuProfilo', 'Ram', 'Avvio')) { Unregister-ScheduledTask -TaskName ($TaskPrefix + $a) -Confirm:$false -ErrorAction SilentlyContinue }
             try { $s = Read-State; if ($s.gpu_fissa) { Unlock-Gpu } } catch {}
             Remove-Item -Recurse -Force $Root -ErrorAction SilentlyContinue
         }
