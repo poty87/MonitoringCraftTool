@@ -1496,6 +1496,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hidapi"
+version = "2.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "818c0e1d27887aaf76fe737042e27a66b796a7b099e6d2e1a72d106c2dff3fa6"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "pkg-config",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "html5ever"
 version = "0.40.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2187,11 +2200,13 @@ dependencies = [
 
 [[package]]
 name = "mct-core"
-version = "0.10.9"
+version = "0.12.0"
 dependencies = [
  "chrono",
+ "hidapi",
  "libloading 0.8.9",
  "nvml-wrapper",
+ "roxmltree",
  "serde",
  "serde_json",
  "sysinfo",
@@ -2258,7 +2273,7 @@ dependencies = [
 
 [[package]]
 name = "monitoring-craft-tool"
-version = "0.10.9"
+version = "0.12.0"
 dependencies = [
  "chrono",
  "mct-core",
@@ -3245,6 +3260,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

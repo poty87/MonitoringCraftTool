@@ -187,6 +187,8 @@
     { nome: "Profilo 4", max_mhz: 1845, max_mv: 875, power_limit: 85, mem_offset: 600, punti: [] },
     { nome: "Profilo 5", max_mhz: 1845, max_mv: 875, power_limit: 70, mem_offset: 600, punti: [] }] };
   const demoFans = { attivo: "Silenzioso", profili: [{ nome: "Silenzioso", ventole: {} }, { nome: "Gaming", ventole: {} }] };
+  let demoKb = { gestita: true, attivo: "Gioco", schema: "", profili: [] };
+  let demoLuci = { mouse: { gestito: true, effetto: "fisso", colori: ["#ff0000", "", "#00a0ff"], luminosita: 100, velocita: 50 }, scheda: { gestita: true, luminosita: 100, canali: { scheda: { effetto: "fisso", colore: "#ff5000" }, argb1: { effetto: "arcobaleno", colore: "#ffffff" } }, nomi: { argb1: "Ventole e waterblock" } } };
   let alarmRules = [];
   const alarmState = new Map();
 
@@ -272,6 +274,14 @@
         }
         case "gpu_profiles_delete": demoGpu.profili = demoGpu.profili.filter((p) => p.nome !== a.nome); return JSON.parse(JSON.stringify(demoGpu));
         case "gpu_profile_apply": demoGpu.attivo = a.nome; return a.nome ? `${a.nome} applicato: 127 punti della curva, limite di potenza 100% (350 W)` : "Curva di fabbrica ripristinata, limite di potenza 100% (350 W)";
+        case "luci_get": return structuredClone(demoLuci);
+        case "luci_save": demoLuci = structuredClone(a.config); return;
+        case "luci_status": return { mouse: { nome: "ASUS ROG Pugio" }, mouse_errore: null, scheda: { firmware: "AULA3-6K75-0206", fissi: 8, rgb: 2, argb: 2, rgb_separati: true, chipset: 3 }, scheda_errore: null };
+        case "keyboard_get": return structuredClone(demoKb);
+        case "keyboard_save": demoKb = structuredClone(a.config); return;
+        case "keyboard_status": return { tastiera: { nome: "ASUS TUF Gaming K7", layout: 208, firmware: "01.00.53" }, errore: null, conflitto: true };
+        case "keyboard_import": return { 0: "#ff0000", 133: "#00ff00", 140: "#00ff00", 141: "#00ff00", 149: "#00ff00" };
+        case "keyboard_boot_color": case "keyboard_asus_service": return;
         case "mode_apply":
           demoModes.attiva = a.mode;
           if (a.mode === "gioco") { demoProfile.gpu_locked = false; demoProfile.gpu_mhz = 0; }

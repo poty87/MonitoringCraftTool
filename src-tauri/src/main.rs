@@ -3,7 +3,9 @@
 
 mod alarms;
 mod gpuprof;
+mod keyboard;
 mod lhm;
+mod luci;
 mod profiles;
 mod settings;
 mod update;
@@ -226,6 +228,16 @@ fn backup_restore_files(json: String, state: tauri::State<'_, AppState>, app: ta
         let c = fans_load();
         state.engine.lock().map_err(|e| e.to_string())?.fans.set_config(c.clone());
         let _ = app.emit("fans", &c);
+    }
+    if done.iter().any(|f| f == "tastiera.json") {
+        let c = keyboard::load();
+        let _ = keyboard::send(mct_core::keyboard::Cmd::Config(c.clone()));
+        let _ = app.emit("keyboard", &c);
+    }
+    if done.iter().any(|f| f == "luci.json") {
+        let c = luci::load();
+        let _ = luci::send(mct_core::luci::Cmd::Config(c.clone()));
+        let _ = app.emit("luci", &c);
     }
     if done.iter().any(|f| f == "gpu-profili.json") {
         let _ = app.emit("gpu-profiles", gpuprof::load());
@@ -867,7 +879,12 @@ fn main() {
     }
     let app = tauri::Builder::default()
         // Una sola istanza: riaprendo il programma si mostra la finestra gia' aperta.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // All'accesso arrivano due avvii, dall'attivita' pianificata e dalla voce Run: il secondo non apre nulla.
+            if !args.iter().any(|a| a == "--autostart") {
+                show_main(app);
+            }
+        }))
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--autostart"])))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
@@ -883,6 +900,10 @@ fn main() {
         })
         .setup(|app| {
             let from_autostart = std::env::args().any(|a| a == "--autostart");
+            // L'attivita' pianificata c'e' sempre; decide la scelta "Avvia con il computer".
+            if std::env::args().any(|a| a == "--autostart-task") && !autostart_enabled(app.handle()) {
+                std::process::exit(0);
+            }
             // Le modalita' gioco/IA non ripartono mai da sole: le avvia l'utente.
             profiles::clear_active_mode();
             create_tray(app.handle())?;
@@ -900,6 +921,8 @@ fn main() {
                 show_main(app.handle());
             }
 
+            keyboard::start();
+            luci::start();
             let monitor = Monitor::new();
             let info = monitor.system_info();
             let engine = Arc::new(Mutex::new(Engine {
@@ -936,12 +959,22 @@ fn main() {
                 extra: vec![
                     ("gpu-profili.json", gpuprof::config_file()),
                     ("ventole.json", fans_file()),
+                    ("tastiera.json", keyboard::file()),
+                    ("luci.json", luci::file()),
                     ("profili.json", profiles::config_file()),
                 ],
             };
             let log_dir_thread = log_dir.clone();
             let info_thread = info.clone();
             app.manage(AppState { settings, engine: engine.clone(), interval_ms: interval_ms.clone(), info, log_dir });
+
+            let backup_handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(settings::BACKUP_EVERY);
+                if let Err(e) = backup_handle.state::<AppState>().settings.backup_if_changed() {
+                    eprintln!("Backup periodico: {e}");
+                }
+            });
 
             let handle = app.handle().clone();
             // LHM all'avvio: se non risponde si prova ad accenderlo, fino a 3 volte a 20 s di distanza
@@ -1132,7 +1165,16 @@ fn main() {
             gpu_profile_save,
             gpu_factory_curve,
             gpu_profile_apply,
-            mode_apply
+            mode_apply,
+            keyboard::keyboard_get,
+            keyboard::keyboard_save,
+            keyboard::keyboard_status,
+            keyboard::keyboard_import,
+            keyboard::keyboard_asus_service,
+            keyboard::keyboard_boot_color,
+            luci::luci_get,
+            luci::luci_save,
+            luci::luci_status
         ])
         .build(tauri::generate_context!())
         .expect("errore all'avvio di MonitoringCraftTool");

@@ -1,0 +1,619 @@
+//! Luci del mouse (ASUS ROG Pugio) e della scheda madre ASUS con controller AURA USB.
+//! Gli effetti li eseguono i dispositivi: si mandano solo quando cambiano o quando il dispositivo
+//! viene ricollegato. Fa eccezione la scheda madre con una velocita' scelta: li' li calcola l'app.
+//! Non si scrive mai nella loro memoria permanente.
+//! Comandi ricavati dal protocollo documentato dal progetto OpenRGB.
+
+use crate::hid::{packet, parse_hex, scale, Hid, Model, Packet, Rgb};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant, SystemTime};
+
+const CHECK: Duration = Duration::from_secs(10);
+/// Circa 30 aggiornamenti al secondo per gli effetti calcolati dall'app.
+const FRAME: Duration = Duration::from_millis(33);
+
+// ----- configurazione
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct MouseConfig {
+    pub gestito: bool,
+    /// "fisso", "respiro", "ciclo", "onda", "reattivo", "cometa"
+    pub effetto: String,
+    /// Logo, rotella, base. Vuoto = zona non impostata, non viene toccata.
+    pub colori: [String; 3],
+    pub luminosita: u8,
+    pub velocita: u8,
+}
+
+impl Default for MouseConfig {
+    fn default() -> Self {
+        Self { gestito: false, effetto: "fisso".into(), colori: Default::default(), luminosita: 100, velocita: 50 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Channel {
+    /// "spento", "fisso", "respiro", "lampeggio", "ciclo", "arcobaleno", "inseguimento", "onda"
+    pub effetto: String,
+    pub colore: String,
+    /// 0 = effetto eseguito dalla scheda madre alla sua velocita'; da 1 (molto lento) a 5 (molto
+    /// veloce) lo calcola l'app.
+    pub velocita: u8,
+}
+
+impl Default for Channel {
+    fn default() -> Self {
+        Self { effetto: "fisso".into(), colore: "#ffffff".into(), velocita: 0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct BoardConfig {
+    pub gestita: bool,
+    pub luminosita: u8,
+    /// "scheda" (luci integrate), "chipset" (se manca segue la scheda), "rgb" (connettori a 12 V; se il controller non li separa hanno
+    /// l'effetto della scheda ma colore proprio), "argb1", "argb2"... Un canale assente non viene toccato.
+    pub canali: BTreeMap<String, Channel>,
+    /// Nomi dati dall'utente ai connettori, solo per l'interfaccia.
+    pub nomi: BTreeMap<String, String>,
+}
+
+impl Default for BoardConfig {
+    fn default() -> Self {
+        Self { gestita: false, luminosita: 100, canali: BTreeMap::new(), nomi: BTreeMap::new() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct LuciConfig {
+    pub mouse: MouseConfig,
+    pub scheda: BoardConfig,
+}
+
+// ----- mouse
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct MouseInfo {
+    pub nome: String,
+}
+
+/// `51 28 zona 00 effetto luminosita' R G B verso casuale velocita'`; zona 3 = tutto il mouse.
+pub fn mouse_packets(c: &MouseConfig) -> Vec<Packet> {
+    let (mode, per_zone) = match c.effetto.as_str() {
+        "fisso" => (0, true),
+        "respiro" => (1, true),
+        "ciclo" => (2, false),
+        "onda" => (3, false),
+        "reattivo" => (4, true),
+        "cometa" => (5, false),
+        _ => return vec![],
+    };
+    let brightness = (c.luminosita.min(100) + 12) / 25; // 0-4
+    let speed = if mode == 3 { 255 - (u16::from(c.velocita.min(100)) * 254 / 100) as u8 } else { 0 }; // 255 = lento
+    let make = |zone: u8, [r, g, b]: [u8; 3]| packet(0, &[0x51, 0x28, zone, 0, mode, brightness, r, g, b, 0, 0, speed]);
+    let zones = c.colori.iter().enumerate().filter_map(|(i, h)| Some((i as u8, parse_hex(h)?)));
+    if per_zone {
+        zones.map(|(z, rgb)| make(z, rgb)).collect()
+    } else {
+        vec![make(3, zones.map(|(_, rgb)| rgb).next().unwrap_or([255; 3]))]
+    }
+}
+
+fn open_mouse() -> Result<Option<(Hid, MouseInfo)>, String> {
+    const MODELS: [Model; 1] = [Model { pid: 0x1846, nome: "ASUS ROG Pugio", interface: 2, usage_page: 0xFF01 }];
+    Ok(Hid::open(&MODELS)?.map(|(hid, m)| (hid, MouseInfo { nome: m.nome.into() })))
+}
+
+// ----- scheda madre
+
+const REPORT: u8 = 0xEC;
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct BoardInfo {
+    pub firmware: String,
+    /// LED comandati a gruppi, compresi i connettori a 12 V (gli ultimi).
+    pub fissi: u8,
+    pub rgb: u8,
+    /// Connettori per strisce indirizzabili.
+    pub argb: u8,
+    /// I connettori a 12 V hanno un effetto proprio.
+    pub rgb_separati: bool,
+    /// LED vicino al chipset comandabili a parte.
+    pub chipset: u8,
+    /// Canali delle luci integrate (e dei connettori a 12 V, se non separati).
+    #[serde(skip)]
+    fixed_channels: Vec<u8>,
+    #[serde(skip)]
+    rgb_channels: Vec<u8>,
+    /// LED del chipset: con un canale per LED il numero vale anche come canale.
+    #[serde(skip)]
+    chipset_leds: Vec<u8>,
+    #[serde(skip)]
+    argb_channels: Vec<u8>,
+}
+
+impl BoardInfo {
+    /// `table`: tabella di configurazione del controller; `channels`: canali che dichiara (numero, tipo, posizione).
+    fn new(firmware: String, table: &[u8], channels: &[(u8, u8, u8)]) -> Self {
+        let (fissi, argb) = (table[0x1B], table[0x02]);
+        let rgb = if table[0x1D] <= fissi { table[0x1D] } else { 0 };
+        // Tipo 0x1n = luci fisse, 0x2n = connettore indirizzabile n.
+        let fixed: Vec<_> = channels.iter().filter(|c| c.1 & 0xF0 == 0x10).collect();
+        let headers: Option<Vec<u8>> = (0..argb).map(|i| channels.iter().find(|c| c.1 == 0x20 | i).map(|c| c.0)).collect();
+        // Alcuni controller (AULA3-6K75-0222) hanno un canale per ogni LED: l'effetto va mandato a tutti.
+        // La posizione 0x11 indica i connettori a 12 V.
+        let (strips, board): (Vec<_>, Vec<_>) = fixed.iter().partition(|c| c.2 == 0x11);
+        let rgb_separati = rgb > 0 && strips.len() == usize::from(rgb) && !board.is_empty();
+        let numbers = |v: &[&(u8, u8, u8)]| v.iter().map(|c| c.0).collect::<Vec<_>>();
+        // Posizione 3 = chipset. Si separa solo se il LED n e' il canale n.
+        let one_per_led = fixed.len() == usize::from(fissi) && fixed.iter().enumerate().all(|(i, c)| usize::from(c.0) == i);
+        let mut chipset_leds: Vec<u8> = fixed.iter().filter(|c| one_per_led && c.2 == 3).map(|c| c.0).collect();
+        if chipset_leds.len() == board.len() {
+            chipset_leds.clear(); // non c'e' altro da cui separarli
+        }
+        let mut rgb_channels = vec![];
+        let (fixed_channels, argb_channels) = match headers {
+            Some(h) if !fixed.is_empty() || (fissi == 0 && !h.is_empty()) => {
+                if rgb_separati {
+                    rgb_channels = numbers(&strips);
+                    (numbers(&board), h)
+                } else {
+                    (numbers(&fixed), h)
+                }
+            }
+            // Il controller non li dichiara: prima le strisce sugli AR32, altrimenti prima la scheda.
+            _ if firmware.starts_with("AULA3-AR32") => (vec![argb], (0..argb).collect()),
+            _ => {
+                let first = u8::from(fissi > 0);
+                (vec![0], (first..first + argb).collect())
+            }
+        };
+        Self {
+            firmware,
+            fissi,
+            rgb,
+            argb,
+            rgb_separati: !rgb_channels.is_empty(),
+            chipset: chipset_leds.len() as u8,
+            fixed_channels,
+            rgb_channels,
+            chipset_leds,
+            argb_channels,
+        }
+    }
+}
+
+/// LED che condividono lo stesso effetto.
+struct Zone<'a> {
+    ch: &'a Channel,
+    /// Canali degli effetti eseguiti dal controller.
+    channels: Vec<u8>,
+    /// LED nella numerazione del controller, con il colore scelto.
+    leds: Vec<(u8, Rgb)>,
+    /// Connettore indirizzabile (None = LED fissi).
+    header: Option<u8>,
+}
+
+fn zones<'a>(c: &'a BoardConfig, info: &BoardInfo) -> Vec<Zone<'a>> {
+    let mut out = vec![];
+    let color = |ch: &Channel| parse_hex(&ch.colore).map_or([0; 3], |rgb| scale(rgb, c.luminosita));
+    let first_strip = info.fissi - info.rgb;
+    if info.rgb_separati {
+        if let Some(ch) = c.canali.get("rgb") {
+            let leds = (first_strip..info.fissi).map(|i| (i, color(ch))).collect();
+            out.push(Zone { ch, channels: info.rgb_channels.clone(), leds, header: None });
+        }
+    }
+    // Senza una scelta propria il chipset resta insieme alla scheda madre.
+    let chipset = c.canali.get("chipset").filter(|_| info.chipset > 0);
+    if let Some(ch) = chipset {
+        let leds = info.chipset_leds.iter().map(|i| (*i, color(ch))).collect();
+        out.push(Zone { ch, channels: info.chipset_leds.clone(), leds, header: None });
+    }
+    if info.fissi > 0 {
+        if let Some(ch) = c.canali.get("scheda") {
+            let strip = color(c.canali.get("rgb").unwrap_or(ch));
+            let last = if info.rgb_separati { first_strip } else { info.fissi };
+            let own = |i: &u8| chipset.is_none() || !info.chipset_leds.contains(i);
+            let leds = (0..last).filter(own).map(|i| (i, if i < first_strip { color(ch) } else { strip })).collect();
+            out.push(Zone { ch, channels: info.fixed_channels.iter().copied().filter(own).collect(), leds, header: None });
+        }
+    }
+    for (i, channel) in (0u8..).zip(&info.argb_channels) {
+        if let Some(ch) = c.canali.get(&format!("argb{}", i + 1)) {
+            out.push(Zone { ch, channels: vec![*channel], leds: vec![(info.fissi + i, color(ch))], header: Some(i) });
+        }
+    }
+    out
+}
+
+const DIRECT: u8 = 0xFF;
+
+/// Pacchetti da mandare quando la configurazione cambia.
+pub fn board_packets(c: &BoardConfig, info: &BoardInfo) -> Vec<Packet> {
+    let mut out = vec![];
+    for z in zones(c, info) {
+        // `35 canale 00 00 effetto`, poi `36 maschera 00` + colori: ogni LED ha un bit e tre byte.
+        let animated = z.ch.period().is_some();
+        let mode = match z.ch.effetto.as_str() {
+            _ if animated => DIRECT, // i colori li manda `board_frame`
+            "spento" => 0,
+            "fisso" => 1,
+            "respiro" => 2,
+            "lampeggio" => 3,
+            "ciclo" => 4,
+            "arcobaleno" => 5,
+            "inseguimento" => 7,
+            "onda" => 11,
+            _ => continue,
+        };
+        out.extend(z.channels.iter().map(|n| packet(REPORT, &[0x35, *n, 0, 0, mode])));
+        if animated {
+            continue;
+        }
+        let mut p = packet(REPORT, &[0x36]);
+        let mut mask = 0u16;
+        for (led, rgb) in z.leds.into_iter().filter(|l| l.0 < 16) {
+            mask |= 1 << led;
+            let at = 5 + 3 * usize::from(led);
+            p[at..at + 3].copy_from_slice(&rgb);
+        }
+        p[2..4].copy_from_slice(&mask.to_be_bytes());
+        out.push(p);
+    }
+    out
+}
+
+// ----- effetti calcolati dall'app: il controller non sa cambiare velocita'
+
+/// LED mandati a ogni connettore indirizzabile: quelli in piu' non hanno conseguenze.
+const STRIP: usize = 120;
+/// Lunghezza su cui si ripete il disegno degli effetti in movimento.
+const PATTERN: f64 = 16.0;
+
+impl Channel {
+    /// Durata di un ciclo in secondi, se l'effetto lo calcola l'app.
+    fn period(&self) -> Option<f64> {
+        let table: [f64; 5] = match self.effetto.as_str() {
+            "respiro" => [12.0, 8.0, 5.0, 3.0, 1.5],
+            "lampeggio" => [4.0, 2.5, 1.5, 0.8, 0.5],
+            "ciclo" => [90.0, 45.0, 20.0, 10.0, 5.0],
+            "arcobaleno" | "onda" => [15.0, 9.0, 5.0, 3.0, 1.5],
+            "inseguimento" => [8.0, 5.0, 3.0, 1.8, 1.0],
+            _ => return None,
+        };
+        table.get(usize::from(self.velocita).checked_sub(1)?).copied()
+    }
+
+    /// Colore del LED `i` al tempo `t` (secondi).
+    fn color_at(&self, base: Rgb, brightness: u8, i: usize, pattern: f64, period: f64, t: f64) -> Rgb {
+        let phase = (t / period).fract();
+        let along = i as f64 / pattern;
+        let dim = |c: Rgb, k: f64| c.map(|v| (f64::from(v) * k).round() as u8);
+        match self.effetto.as_str() {
+            "respiro" => dim(base, (1.0 - (phase * std::f64::consts::TAU).cos()) / 2.0),
+            "lampeggio" => dim(base, if phase < 0.5 { 1.0 } else { 0.0 }),
+            "ciclo" => scale(hue(phase), brightness),
+            "arcobaleno" => scale(hue(phase + 1.0 - along.fract()), brightness),
+            "onda" => {
+                let wave = (1.0 + ((phase - along) * std::f64::consts::TAU).cos()) / 2.0;
+                dim(scale(hue(t / (period * 6.0)), brightness), wave)
+            }
+            // Una testa luminosa con la scia che sfuma.
+            _ => dim(base, (1.0 - (phase - along).rem_euclid(1.0) * 2.0).max(0.0)),
+        }
+    }
+}
+
+/// Colore pieno per una tinta da 0 a 1 (rosso, verde, blu, rosso).
+fn hue(h: f64) -> Rgb {
+    let h = h.rem_euclid(1.0) * 6.0;
+    let v = |n: f64| {
+        let k = (n + h) % 6.0;
+        (255.0 * (1.0 - k.min(4.0 - k).clamp(0.0, 1.0))).round() as u8
+    };
+    [v(5.0), v(3.0), v(1.0)]
+}
+
+/// Colori degli effetti animati al tempo `t`: `40 canale inizio quanti` + colori, 20 LED alla volta;
+/// il bit 80 nell'ultimo pacchetto li mostra. Vuoto se non c'e' niente da animare.
+pub fn board_frame(c: &BoardConfig, info: &BoardInfo, t: f64) -> Vec<Packet> {
+    let mut fixed: Option<Vec<Rgb>> = None;
+    let mut out = vec![];
+    for z in zones(c, info) {
+        let Some(period) = z.ch.period() else { continue };
+        if let Some(header) = z.header {
+            let base = z.leds[0].1;
+            let colors: Vec<Rgb> = (0..STRIP).map(|i| z.ch.color_at(base, c.luminosita, i, PATTERN, period, t)).collect();
+            direct(&mut out, header, &colors);
+        } else {
+            let all = fixed.get_or_insert_with(|| vec![[0; 3]; usize::from(info.fissi)]);
+            let n = z.leds.len() as f64;
+            for (i, (led, base)) in z.leds.iter().enumerate() {
+                all[usize::from(*led)] = z.ch.color_at(*base, c.luminosita, i, n, period, t);
+            }
+        }
+    }
+    if let Some(all) = fixed {
+        direct(&mut out, 4, &all); // 4 = LED fissi
+    }
+    out
+}
+
+fn direct(out: &mut Vec<Packet>, channel: u8, colors: &[Rgb]) {
+    let last = colors.len().div_ceil(20) - 1;
+    for (i, part) in colors.chunks(20).enumerate() {
+        let apply = if i == last { 0x80 } else { 0 };
+        let mut p = packet(REPORT, &[0x40, channel | apply, (i * 20) as u8, part.len() as u8]);
+        for (k, rgb) in part.iter().enumerate() {
+            p[5 + 3 * k..8 + 3 * k].copy_from_slice(rgb);
+        }
+        out.push(p);
+    }
+}
+
+fn open_board() -> Result<Option<(Hid, BoardInfo)>, String> {
+    const MODELS: [Model; 1] = [Model { pid: 0x18F3, nome: "Controller luci della scheda madre", interface: 2, usage_page: 0xFF72 }];
+    let Some((hid, _)) = Hid::open(&MODELS)? else { return Ok(None) };
+    let firmware = hid
+        .ask(&packet(REPORT, &[0x82]), &[REPORT, 0x02])
+        .map(|r| r[2..18].iter().take_while(|b| b.is_ascii_graphic()).map(|b| *b as char).collect())
+        .unwrap_or_default();
+    let table = hid.ask(&packet(REPORT, &[0xB0]), &[REPORT, 0x30]).ok_or("Il controller luci della scheda madre non risponde")?;
+    let mut channels = vec![];
+    for n in 0..16 {
+        hid.write(&packet(REPORT, &[0x31, n]))?;
+        match hid.ask(&packet(REPORT, &[0xB1]), &[REPORT, 0x31, n]) {
+            Some(r) if r[3] != 0 => channels.push((n, r[3], r[6])),
+            _ => break,
+        }
+    }
+    Ok(Some((hid, BoardInfo::new(firmware, &table[4..64], &channels))))
+}
+
+// ----- thread
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct LuciStatus {
+    pub mouse: Option<MouseInfo>,
+    pub mouse_errore: Option<String>,
+    pub scheda: Option<BoardInfo>,
+    pub scheda_errore: Option<String>,
+}
+
+pub enum Cmd {
+    Config(LuciConfig),
+    Status(Sender<LuciStatus>),
+}
+
+/// Un dispositivo: aperto quando serve, riaperto se e' stato scollegato.
+struct Slot<T> {
+    dev: Option<(Hid, T)>,
+    error: Option<String>,
+    open: fn() -> Result<Option<(Hid, T)>, String>,
+    /// Domanda innocua, per capire se il dispositivo c'e' ancora.
+    ping: Packet,
+}
+
+impl<T> Slot<T> {
+    fn new(open: fn() -> Result<Option<(Hid, T)>, String>, ping: Packet) -> Self {
+        Self { dev: None, error: None, open, ping }
+    }
+
+    /// Restituisce true se il dispositivo e' stato appena aperto.
+    fn ensure(&mut self) -> bool {
+        if self.dev.as_ref().is_some_and(|(hid, _)| hid.write(&self.ping).is_ok()) {
+            return false;
+        }
+        self.dev = None;
+        match (self.open)() {
+            Ok(d) => {
+                self.error = None;
+                self.dev = d;
+            }
+            Err(e) => self.error = Some(e),
+        }
+        self.dev.is_some()
+    }
+
+    fn keep(&mut self, changed: bool, packets: impl Fn(&T) -> Vec<Packet>) {
+        let opened = self.ensure();
+        let Some((hid, info)) = self.dev.as_ref().filter(|_| changed || opened) else { return };
+        if let Err(e) = hid.send(&packets(info)) {
+            self.dev = None; // al prossimo giro si riapre e si rimanda tutto
+            self.error = Some(e);
+        }
+    }
+
+    /// Un fotogramma: senza attese fra un pacchetto e l'altro.
+    fn frame(&mut self, packets: impl Fn(&T) -> Vec<Packet>) {
+        let Some((hid, info)) = &self.dev else { return };
+        if let Err(e) = packets(info).iter().try_for_each(|p| hid.write(p)) {
+            self.dev = None;
+            self.error = Some(e);
+        }
+    }
+}
+
+pub fn run(rx: Receiver<Cmd>, config: LuciConfig) {
+    let mut config = config;
+    let mut mouse = Slot::new(open_mouse, packet(0, &[0x12, 0x00]));
+    let mut board = Slot::new(open_board, packet(REPORT, &[0x82]));
+    let (mut mouse_changed, mut board_changed) = (true, true);
+    let start = Instant::now();
+    let mut checked: Option<Instant> = None;
+    loop {
+        let check = checked.is_none_or(|t| t.elapsed() >= CHECK);
+        if check {
+            checked = Some(Instant::now());
+        }
+        if config.mouse.gestito && (check || mouse_changed) {
+            // I colori fissi si rimandano a ogni controllo, nel caso un altro programma li abbia cambiati
+            // (il servizio luci ASUS all'avvio); un effetto invece ripartirebbe da capo.
+            let resend = mouse_changed || config.mouse.effetto == "fisso";
+            mouse.keep(resend, |_| mouse_packets(&config.mouse));
+        }
+        let animated = config.scheda.gestita && config.scheda.canali.values().any(|c| c.period().is_some());
+        if config.scheda.gestita && (check || board_changed) {
+            board.keep(board_changed, |info| board_packets(&config.scheda, info));
+        }
+        if animated {
+            board.frame(|info| board_frame(&config.scheda, info, start.elapsed().as_secs_f64()));
+        }
+        // Senza dispositivo non c'e' niente da animare: si aspetta il prossimo controllo.
+        let wait = if animated && board.dev.is_some() { FRAME } else { CHECK };
+        let before = SystemTime::now();
+        let mut msg = if config.mouse.gestito || config.scheda.gestita {
+            match rx.recv_timeout(wait) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => return,
+            }
+        };
+        // Attesa molto piu' lunga del previsto: il PC era in sospensione, le luci vanno rimandate.
+        let slept = msg.is_none() && before.elapsed().map_or(true, |t| t > CHECK * 2);
+        (mouse_changed, board_changed) = (slept, slept);
+        // Trascinando un cursore le configurazioni arrivano a raffica: vale l'ultima.
+        while let Some(m) = msg {
+            match m {
+                Cmd::Config(c) => {
+                    mouse_changed |= c.mouse != config.mouse;
+                    // Rinominare un connettore non deve far ripartire gli effetti.
+                    let old = &config.scheda;
+                    board_changed |= (c.scheda.gestita, c.scheda.luminosita, &c.scheda.canali) != (old.gestita, old.luminosita, &old.canali);
+                    config = c;
+                }
+                Cmd::Status(tx) => {
+                    // Un dispositivo aperto adesso non ha ancora ricevuto la sua configurazione.
+                    mouse_changed |= mouse.ensure();
+                    board_changed |= board.ensure();
+                    let _ = tx.send(LuciStatus {
+                        mouse: mouse.dev.as_ref().map(|d| d.1.clone()),
+                        mouse_errore: mouse.error.clone(),
+                        scheda: board.dev.as_ref().map(|d| d.1.clone()),
+                        scheda_errore: board.error.clone(),
+                    });
+                }
+            }
+            msg = rx.try_recv().ok();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mouse_zones_and_effects() {
+        let mut c = MouseConfig { colori: ["#010203".into(), "".into(), "#040506".into()], ..Default::default() };
+        let p = mouse_packets(&c);
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0][..13], [0, 0x51, 0x28, 0, 0, 0, 4, 1, 2, 3, 0, 0, 0]);
+        assert_eq!(p[1][3], 2);
+        c.effetto = "onda".into();
+        c.velocita = 100;
+        let p = mouse_packets(&c);
+        assert_eq!(p.len(), 1);
+        assert_eq!((p[0][3], p[0][5], p[0][12]), (3, 3, 1));
+    }
+
+    fn table(fissi: u8, rgb: u8, argb: u8) -> [u8; 60] {
+        let mut t = [0; 60];
+        (t[0x1B], t[0x1D], t[0x02]) = (fissi, rgb, argb);
+        t
+    }
+
+    #[test]
+    fn board_channels() {
+        let b = BoardInfo::new("AULA3-6K75".into(), &table(8, 2, 2), &[]);
+        assert_eq!((b.fixed_channels, b.argb_channels), (vec![0], vec![1, 2]));
+        let b = BoardInfo::new("AULA3-AR32-0304".into(), &table(8, 2, 3), &[]);
+        assert_eq!((b.fixed_channels, b.argb_channels), (vec![3], vec![0, 1, 2]));
+        let b = BoardInfo::new("X".into(), &table(8, 2, 2), &[(0, 0x10, 5), (1, 0x11, 3), (3, 0x20, 0x25), (4, 0x21, 0x25)]);
+        assert_eq!((b.fixed_channels, b.argb_channels, b.rgb_separati), (vec![0, 1], vec![3, 4], false));
+    }
+
+    /// Risposte vere di una ROG STRIX X570-E: un canale per ogni LED, 6 e 7 sono i connettori a 12 V.
+    #[test]
+    fn board_one_channel_per_led() {
+        let position = [5, 5, 5, 3, 3, 3, 0x11, 0x11];
+        let mut list: Vec<_> = (0u8..8).map(|n| (n, 0x10, position[usize::from(n)])).collect();
+        list.extend([(8, 0x20, 0x25), (9, 0x21, 0x25)]);
+        let b = BoardInfo::new("AULA3-6K75-0222".into(), &table(8, 2, 2), &list);
+        assert_eq!((&b.fixed_channels[..], &b.rgb_channels[..], &b.argb_channels[..]), (&[0, 1, 2, 3, 4, 5][..], &[6, 7][..], &[8, 9][..]));
+        let mut c = BoardConfig::default();
+        c.canali.insert("rgb".into(), Channel { effetto: "respiro".into(), colore: "#010203".into(), ..Default::default() });
+        let p = board_packets(&c, &b);
+        assert_eq!(p.len(), 3);
+        assert_eq!((p[0][..6].to_vec(), p[1][2]), (vec![0xEC, 0x35, 6, 0, 0, 2], 7));
+        assert_eq!(p[2][..4], [0xEC, 0x36, 0, 0b1100_0000]);
+        assert_eq!(p[2][23..29], [1, 2, 3, 1, 2, 3]);
+        c.canali.insert("scheda".into(), Channel { effetto: "fisso".into(), colore: "#040506".into(), ..Default::default() });
+        let p = board_packets(&c, &b);
+        assert_eq!(p.len(), 3 + 7);
+        assert_eq!(p[9][..4], [0xEC, 0x36, 0, 0b11_1111]);
+        // Chipset con un effetto suo: tre canali a testa e colori separati.
+        assert_eq!((b.chipset, &b.chipset_leds[..]), (3, &[3, 4, 5][..]));
+        c.canali.remove("rgb");
+        c.canali.insert("chipset".into(), Channel { effetto: "respiro".into(), colore: "#070809".into(), ..Default::default() });
+        let p = board_packets(&c, &b);
+        assert_eq!(p.iter().map(|p| (p[1], p[2], p[5])).take(3).collect::<Vec<_>>(), [(0x35, 3, 2), (0x35, 4, 2), (0x35, 5, 2)]);
+        assert_eq!((p[3][3], p[3][14..17].to_vec()), (0b11_1000, vec![7, 8, 9]));
+        assert_eq!(p[4..7].iter().map(|p| (p[2], p[5])).collect::<Vec<_>>(), [(0, 1), (1, 1), (2, 1)]);
+        assert_eq!((p.len(), p[7][3]), (8, 0b111));
+    }
+
+    #[test]
+    fn board_colors() {
+        let info = BoardInfo::new("AULA3-6K75".into(), &table(4, 1, 2), &[]);
+        let ch = |e: &str, c: &str| Channel { effetto: e.into(), colore: c.into(), ..Default::default() };
+        let mut c = BoardConfig { luminosita: 50, ..Default::default() };
+        assert!(board_packets(&c, &info).is_empty());
+        c.canali.insert("scheda".into(), ch("fisso", "#020406"));
+        c.canali.insert("rgb".into(), ch("fisso", "#ffffff"));
+        c.canali.insert("argb2".into(), ch("ciclo", "#080808"));
+        let p = board_packets(&c, &info);
+        assert_eq!(p.len(), 4);
+        assert_eq!(p[0][..6], [0xEC, 0x35, 0, 0, 0, 1]);
+        assert_eq!(p[1][..18], [0xEC, 0x36, 0, 0b1111, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 127, 127, 127, 0]);
+        assert_eq!(p[2][..6], [0xEC, 0x35, 2, 0, 0, 4]);
+        assert_eq!(p[3][..4], [0xEC, 0x36, 0, 0b10_0000]);
+        assert_eq!(p[3][20..23], [4, 4, 4]);
+    }
+
+    #[test]
+    fn software_effects() {
+        assert_eq!([hue(0.0), hue(1.0 / 3.0), hue(2.0 / 3.0), hue(1.0 / 6.0)], [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]]);
+        let info = BoardInfo::new("AULA3-6K75".into(), &table(4, 0, 2), &[]);
+        let mut c = BoardConfig { luminosita: 50, ..Default::default() };
+        let ch = |e: &str, v| Channel { effetto: e.into(), colore: "#c86400".into(), velocita: v };
+        c.canali.insert("argb2".into(), ch("respiro", 0));
+        assert!(board_frame(&c, &info, 1.0).is_empty()); // velocita' 0 = lo fa il controller
+        c.canali.insert("argb2".into(), ch("fisso", 5));
+        assert!(board_frame(&c, &info, 1.0).is_empty());
+        c.canali.insert("argb2".into(), ch("respiro", 3));
+        assert_eq!(board_packets(&c, &info).iter().map(|p| p[..6].to_vec()).collect::<Vec<_>>(), [[0xEC, 0x35, 2, 0, 0, 0xFF]]);
+        let p = board_frame(&c, &info, 2.5); // meta' ciclo = colore pieno
+        assert_eq!(p.len(), 6);
+        assert_eq!(p[0][..8], [0xEC, 0x40, 1, 0, 20, 100, 50, 0]);
+        assert_eq!(p[5][..8], [0xEC, 0x40, 0x81, 100, 20, 100, 50, 0]);
+        assert_eq!(board_frame(&c, &info, 5.0)[0][5..8], [0, 0, 0]);
+        c.canali.clear();
+        c.canali.insert("scheda".into(), ch("arcobaleno", 1));
+        let p = board_frame(&c, &info, 0.0);
+        assert_eq!((p.len(), p[0][..8].to_vec()), (1, vec![0xEC, 0x40, 0x84, 0, 4, 127, 0, 0]));
+        assert_ne!(p[0][5..8], p[0][8..11]);
+    }
+}

@@ -4,13 +4,14 @@
 //! - settings.json nella cartella dati dell'app, scritto in modo atomico (file temporaneo + rinomina)
 //! - prima di sovrascriverlo, se e' cambiato e l'ultimo backup ha piu' di 10 minuti,
 //!   ne viene salvata una copia in backups/ (ne restano le 5 piu' recenti)
+//! - ogni 10 minuti si salva una copia anche se sono cambiati solo gli altri file (luci, ventole...)
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const KEEP: usize = 5;
-const BACKUP_EVERY: Duration = Duration::from_secs(600);
+pub const BACKUP_EVERY: Duration = Duration::from_secs(600);
 
 #[derive(Serialize)]
 pub struct BackupInfo {
@@ -116,6 +117,16 @@ impl Settings {
         }
     }
 
+    /// Copia periodica: solo se qualcosa e' diverso dall'ultimo backup.
+    pub fn backup_if_changed(&self) -> Result<(), String> {
+        let Ok(current) = std::fs::read_to_string(self.file()) else { return Ok(()) };
+        let newest = self.list_paths().into_iter().next().and_then(|p| std::fs::read_to_string(p).ok());
+        if newest == Some(self.bundle(&current)) {
+            return Ok(());
+        }
+        self.write_backup(&current)
+    }
+
     pub fn export(&self, json: &str) -> Result<String, String> {
         std::fs::create_dir_all(&self.export_dir).map_err(|e| e.to_string())?;
         let p = self.export_dir.join(format!("MonitoringCraftTool_dashboard_{}.json", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")));
@@ -166,7 +177,7 @@ fn pins_count(v: &serde_json::Value) -> usize {
 }
 
 /// Scrive in un file temporaneo e poi lo rinomina: il file non resta mai a meta'.
-fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
+pub fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     let tmp = path.with_extension("json.tmp");
     let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
@@ -207,6 +218,18 @@ mod tests {
         s.backup_now().unwrap();
         let b = s.read_backup(&s.list()[0].name).unwrap();
         assert!(b.contains(r#""mct-files":{"gpu-profili.json":{"#));
+        // Cambia solo un altro file: la copia periodica se ne accorge, e poi non si ripete.
+        std::fs::remove_file(dir.join("backups").join(&s.list()[0].name)).unwrap();
+        s.backup_if_changed().unwrap();
+        let first = s.list_paths()[0].clone();
+        let old = first.with_file_name("dashboard_2000-01-01_00-00-00.json");
+        std::fs::rename(&first, &old).unwrap();
+        s.backup_if_changed().unwrap();
+        assert_eq!(s.list().len(), 1);
+        std::fs::write(&gpu, r#"{"attivo":"P2"}"#).unwrap();
+        s.backup_if_changed().unwrap();
+        assert_eq!(s.list().len(), 2);
+        assert!(s.read_backup(&s.list()[0].name).unwrap().contains("P2"));
         std::fs::write(&gpu, "{}").unwrap();
         assert_eq!(s.restore_files(&b).unwrap(), vec!["gpu-profili.json".to_string()]);
         let back: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&gpu).unwrap()).unwrap();

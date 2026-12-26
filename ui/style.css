@@ -320,3 +320,34 @@ details.others[open] > summary { margin-bottom: 10px; }
 #mc-table tr.sel td { background: var(--surface-2); }
 #mc-table td.mc-q { max-width: 520px; }
 .mc-preview { max-height: 260px; overflow-y: auto; white-space: pre-wrap; font-size: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-top: 10px; }
+.kb-stat { color: var(--text-secondary); font-size: 12px; }
+.kb-off { opacity: .45; }
+.kb-groups { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.kb-board { position: relative; aspect-ratio: 22.5 / 6.25; max-width: 1080px; margin: 0 0 12px; background: #0c0c0c; border: 8px solid #0c0c0c; border-radius: 10px; touch-action: none; user-select: none; }
+.kb-key { position: absolute; padding: 2px; background: none; border: 0; border-radius: 0; cursor: pointer; }
+.kb-key:hover { background: none; }
+.kb-key span { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; border-radius: 5px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); font-size: clamp(8px, .85vw, 12px); line-height: 1.05; font-weight: 600; text-align: center; overflow: hidden; pointer-events: none; }
+.kb-key:hover span { box-shadow: inset 0 0 0 2px rgba(127,127,127,.8); }
+.kb-key.sel span { box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 0 5px #fff; }
+.kb-key.iso { pointer-events: none; }
+.kb-key.iso span { pointer-events: auto; clip-path: polygon(0 0, 100% 0, 100% 100%, 18% 100%, 18% 49%, 0 49%); }
+.kb-key:focus-visible { outline: 2px solid var(--accent); }
+.kb-box { position: absolute; border: 1px solid var(--accent); background: rgba(51, 140, 237, .2); pointer-events: none; }
+.kb-tools { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-size: 13px; }
+.kb-tools label { display: inline-flex; gap: 8px; align-items: center; }
+.kb-count { min-width: 165px; color: var(--text-secondary); }
+.kb-swatches { display: inline-flex; gap: 5px; }
+.kb-swatches button { width: 26px; height: 26px; padding: 0; border-radius: 6px; border: 1px solid var(--text-secondary); }
+.kb-swatches button:disabled, .kb-tools input:disabled { opacity: .35; cursor: default; }
+input[type=color] { width: 38px; height: 26px; padding: 2px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+.kb-key.unset span { background: transparent; color: #8a8a8a; box-shadow: none; border: 1px dashed #555; }
+.kb-key.unset.sel span { border: 0; box-shadow: inset 0 0 0 3px var(--accent); }
+.luci-row { margin: 12px 0; }
+.luci-row select { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; color: var(--text-primary); }
+.luci-name { width: 220px; font-weight: 600; }
+.luci-name small { display: block; font-weight: 400; color: var(--text-secondary); }
+.luci-row label.unset { color: var(--text-secondary); }
+.luci-row label.unset::after { content: "non impostato"; font-size: 12px; }
+.luci-name input { width: 100%; box-sizing: border-box; background: transparent; border: 1px solid transparent; border-radius: 6px; margin-left: -7px; padding: 2px 6px; font: inherit; color: var(--text-primary); }
+.luci-name input::placeholder { color: var(--text-primary); opacity: 1; }
+.luci-name input:hover, .luci-name input:focus { background: var(--surface-2); border-color: var(--border); }

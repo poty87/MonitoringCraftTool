@@ -937,10 +937,11 @@ function renderSettings() {
     <section class="card"><div class="card-head"><h2>Aggiornamenti</h2></div><div id="upd-box"></div></section>
     <section class="card"><div class="card-head"><h2>Backup delle impostazioni</h2></div>
       <p class="help">Ogni backup contiene tutto: dashboard con sensori, colori e allarmi, registrazione, tema, profili della GPU,
-        profili delle ventole, modalità gioco/IA con il modello scelto. Ogni 10 minuti, se qualcosa è cambiato, l'app tiene
+        profili delle ventole, luci di tastiera, mouse e PC, modalità gioco/IA con il modello scelto. Ogni 10 minuti, se qualcosa è cambiato, l'app tiene
         una copia (le ultime 5). Puoi ripristinarne una, oppure esportare tutto su file e importarlo su un altro PC.
+        <b>Prima di formattare</b> esporta su file e copialo su una chiavetta o su un altro disco: le copie automatiche stanno sul disco del PC.
         Dopo un ripristino il profilo GPU attivo si riapplica con un clic sul suo bottone in Regolazioni.
-        L'avvio con Windows resta com'è sul PC.</p>
+        Il file esportato ricorda anche "Avvia con il computer"; ripristinando una copia dalla lista resta com'è.</p>
       <div class="row-btns" style="margin-bottom:12px">
         <button id="bk-now">Crea un backup adesso</button>
         <button id="bk-export">Esporta su file</button>
@@ -964,7 +965,9 @@ function renderSettings() {
     try { await saveSettings(); await api.invoke("backup_now"); msg("Backup creato.", true); loadBackups(); } catch (e) { msg(String(e)); }
   });
   $("bk-export").addEventListener("click", async () => {
-    try { const p = await api.invoke("settings_export", { json: settingsJson() }); msg(`Esportato in ${p}`, true); } catch (e) { msg(String(e)); }
+    try { const o = JSON.parse(settingsJson());
+      o["mct-autostart"] = await api.invoke("autostart_get").catch(() => undefined);
+      const p = await api.invoke("settings_export", { json: JSON.stringify(o, null, 2) }); msg(`Esportato in ${p}`, true); } catch (e) { msg(String(e)); }
   });
   $("bk-import").addEventListener("click", () => $("bk-file").click());
   $("bk-file").addEventListener("change", async (e) => {
@@ -975,6 +978,7 @@ function renderSettings() {
       if (!SETTINGS_KEYS.some((k) => k in obj)) throw new Error("Il file non contiene una configurazione di MonitoringCraftTool");
       await api.invoke("backup_now");
       const files = await restoreFiles(text);
+      if (typeof obj["mct-autostart"] === "boolean") await api.invoke("autostart_set", { enabled: obj["mct-autostart"] }).catch(() => {});
       applySettings(obj, true);
       setTab("settings");
       msg(`Importato: ${(obj["mct-pins"] ?? []).length} sensori in dashboard${files}.`, true);
@@ -987,6 +991,7 @@ const REG_TABS = [
   { id: "oc", label: "Overclock GPU", sections: ["sec-gp", "sec-vf", "sec-gpu"] },
   { id: "cool", label: "Raffreddamento", sections: ["sec-fans"] },
   { id: "ia", label: "IA locale", sections: ["sec-modes", "sec-forget"] },
+  { id: "kb", label: "Luci", sections: ["sec-kb", "sec-mouse", "sec-board"] },
 ];
 let regTab = localStorage.getItem("mct-reg-tab") || "oc";
 // Divide la pagina in schede: ogni scheda mostra solo le sue sezioni, nell'ordine indicato.
@@ -1004,6 +1009,7 @@ function showRegTab() {
   view.querySelectorAll(".reg-tabs [data-reg]").forEach((b) => b.classList.toggle("on", b.dataset.reg === regTab));
   view.querySelectorAll("[data-reg-group]").forEach((el) => el.classList.toggle("reg-off", el.dataset.regGroup !== regTab));
   if (regTab === "oc") drawVf();
+  if (regTab === "kb") kbRefresh();
   if (regTab === "ia" && modeState) refreshIaModels(false);
   if (regTab === "ia" && !mcLoaded && window.mcLoad && sysCaps?.supermemory !== false) window.mcLoad();
 }
@@ -1124,7 +1130,8 @@ function renderProfiles() {
       <canvas id="vf-chart" class="vf-chart" width="900" height="320"></canvas>
       <div class="help" id="vf-info"></div>
       <p class="help">Il grafico confronta la curva attiva nel driver con quella di un profilo: i tuoi profili, la curva di fabbrica o quelli trovati in Afterburner.</p>
-    </section>`;
+    </section>
+    ${kbSection()}${luciSection()}`;
   buildRegTabs();
   const say = (id, t, ok) => { const m = $(id); m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; };
   view.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", async () => {
@@ -1173,6 +1180,8 @@ function renderProfiles() {
   initVf();
   initGpuProfiles();
   initForget();
+  initKeyboard();
+  initLuci();
 }
 
 // ------------------------------------------------------------------ profili GPU
@@ -1718,7 +1727,7 @@ function renderIaPick() {
 async function restoreFiles(text) {
   const done = await api.invoke("backup_restore_files", { json: text });
   gpCfg = await api.invoke("gpu_profiles_get").catch(() => gpCfg);
-  const names = { "gpu-profili.json": "profili GPU", "ventole.json": "ventole", "profili.json": "modalità e IA locale" };
+  const names = { "gpu-profili.json": "profili GPU", "ventole.json": "ventole", "tastiera.json": "tastiera", "luci.json": "luci di mouse e PC", "profili.json": "modalità e IA locale" };
   return done.length ? `, ${done.map((f) => names[f] ?? f).join(", ")}` : "";
 }
 async function loadBackups() {
@@ -1891,5 +1900,7 @@ $("upd-badge").addEventListener("click", () => setTab("settings"));
   api.listen("profiles", (ev) => { profState = ev.payload; updateProfiles(); });
   api.listen("modes", (ev) => { modeState = ev.payload; updateProfiles(); });
   api.listen("gpu-profiles", (ev) => { gpCfg = ev.payload; renderGpuProfiles(); });
+  api.listen("luci", (ev) => luciLoaded(ev.payload));
+  api.listen("keyboard", (ev) => kbLoaded(ev.payload));
   api.listen("fans", (ev) => { fanCfg = ev.payload; renderFanButtons(); });
 })();

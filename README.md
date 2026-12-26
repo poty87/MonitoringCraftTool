@@ -92,7 +92,7 @@ I **profili della GPU** si creano e modificano nell'app (Nuovo profilo / Modific
 cui raggiungerla (curva piatta oltre quella tensione, come l'undervolt di Afterburner), scostamento delle memorie e
 limite di potenza. Si possono anche importare da Afterburner, che poi non serve più.
 
-La pagina **Regolazioni** ha tre schede: **Overclock GPU** (profili, curva, frequenze fisse), **Raffreddamento** (ventole) e **IA locale** (modalità gioco e IA). Le stesse funzioni sono anche nel menu dell'icona nella barra di sistema:
+La pagina **Regolazioni** ha quattro schede: **Overclock GPU** (profili, curva, frequenze fisse), **Raffreddamento** (ventole), **IA locale** (modalità gioco e IA) e **Luci** (tastiera, mouse e scheda madre). Modalità, GPU e ventole sono anche nel menu dell'icona nella barra di sistema:
 
 - **Modalità IA**: accende, se sono spenti, il server di Unsloth Studio senza finestra
   (`%USERPROFILE%\.unsloth\studio\...\unsloth.exe studio --api-only`) e Supermemory, poi carica il modello scelto
@@ -119,6 +119,19 @@ Il blocco richiede l'amministratore: l'installer registra delle attività pianif
 In Regolazioni > Raffreddamento si creano profili di ventole (es. Silenzioso, Gaming): per ogni ventola che LibreHardwareMonitor sa
 comandare (scheda madre e GPU) si sceglie la temperatura che la guida e i punti della curva. I profili si attivano con un
 bottone o dal menu della tray; chiudendo l'app le ventole tornano al BIOS. Va disattivato il controllo ventole di Armoury Crate.
+
+### Luci
+
+In Regolazioni > Luci si colorano i tasti delle **ASUS TUF Gaming K7 e K3** sullo schema della tastiera, uno alla volta o a gruppi,
+senza Armoury Crate né Aura Creator. I profili si salvano da soli in `%APPDATA%\MonitoringCraftTool\tastiera.json` e sono compresi nei backup.
+Finché l'app è aperta rimanda i colori alla tastiera ogni 5 secondi, quindi tornano da soli dopo un riavvio (con "Avvia con il computer"),
+una sospensione o se si scollega la tastiera. I tasti senza un colore scelto non vengono toccati.
+La tastiera non permette di leggere i colori: **Importa i colori da ASUS** li prende dall'ultimo effetto salvato da Aura Creator. Se il servizio luci di ASUS
+(LightingService) riscrive i colori, la scheda lo segnala e permette di spegnerlo e riaccenderlo. I comandi USB sono quelli documentati dal progetto [OpenRGB](https://openrgb.org).
+
+La tastiera esegue da sola gli effetti (respiro, onda, reattivo...). Nella stessa scheda si gestiscono le luci del mouse **ASUS ROG Pugio**
+e quelle delle schede madri ASUS con controller **AURA USB** (luci integrate, connettori RGB a 12 V e strisce indirizzabili).
+Gli effetti si rimandano solo quando cambiano o quando il dispositivo si ricollega, e non si scrivono nella sua memoria permanente.
 
 ### Curva tensione/frequenza della GPU
 
