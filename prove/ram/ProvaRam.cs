@@ -133,9 +133,39 @@ namespace ProvaRam
         public void Pagina(int p)
         {
             if (p != 0 && p != 1) throw new Fermo("Pagina non valida");
-            int x, r = bus.Xfer(0x36 + p, false, 0, 2, 0, out x);
-            if (r != 0) throw new Fermo(string.Format("Scelta pagina {0} non riuscita: 0x{1:X8}", p, r));
-            Thread.Sleep(2);
+            int r = 0, attiva = -1;
+            for (int n = 0; n < 3; n++)
+            {
+                int x;
+                r = bus.Xfer(0x36 + p, false, 0, 1, 0, out x);
+                if (r != 0 && r != Nack) { Thread.Sleep(5); continue; }
+                // Alcune memorie cambiano pagina senza confermare: vale la pagina letta dopo.
+                Thread.Sleep(2);
+                attiva = PaginaAttiva();
+                if (attiva == p) return;
+            }
+            throw new Fermo(string.Format("Scelta pagina {0} non riuscita: 0x{1:X8}, pagina attiva {2}", p, r, attiva));
+        }
+
+        // Risposta di PawnIO quando nessun dispositivo conferma l'indirizzo.
+        public const int Nack = unchecked((int)0x800701B1);
+
+        // A 0x36 si risponde solo se e' attiva la pagina 0.
+        public int PaginaAttiva()
+        {
+            int v, r = Leggi(0x36, 0, 1, out v);
+            return r == 0 ? 0 : r == Nack ? 1 : -1;
+        }
+
+        public bool RispondeSicuro(int addr, out int errore)
+        {
+            errore = 0;
+            for (int n = 0; n < 5; n++)
+            {
+                if (Risponde(addr, out errore)) return true;
+                Thread.Sleep(5);
+            }
+            return false;
         }
 
         // Sola lettura: i registri A0-AF di un controller ENE valgono 0-15.
@@ -198,6 +228,7 @@ namespace ProvaRam
 
     public class Prova
     {
+        const int Attesi = 4;
         readonly Guardia g;
         readonly string cartella;
         readonly Action<string> log;
@@ -229,6 +260,7 @@ namespace ProvaRam
                         for (int i = 0; i < 256; i++) d[p * 256 + i] = (byte)g.LeggiByte(addr, i);
                     }
                 }
+                catch (Fermo f) { log(string.Format("0x{0:X2}: {1}", addr, f.Message)); throw; }
                 finally { g.Pagina(0); }
             }
             finally { g.Libera(); }
@@ -250,10 +282,14 @@ namespace ProvaRam
                 int e;
                 g.Blocca();
                 bool c;
-                try { c = g.Risponde(0x50 + s, out e); } finally { g.Libera(); }
+                try { c = g.RispondeSicuro(0x50 + s, out e); } finally { g.Libera(); }
                 if (!c) { log(string.Format("0x{0:X2}: nessun modulo (0x{1:X8})", 0x50 + s, e)); continue; }
+                log(string.Format("0x{0:X2}: risponde, leggo i dati", 0x50 + s));
                 byte[] a = LeggiSpd(0x50 + s), b = LeggiSpd(0x50 + s);
                 if (!Uguali(a, b)) throw new Fermo(string.Format("0x{0:X2}: due letture diverse", 0x50 + s));
+                var meta = new byte[256]; Array.Copy(a, 256, meta, 0, 256);
+                var prima = new byte[256]; Array.Copy(a, prima, 256);
+                if (Uguali(meta, prima)) throw new Fermo(string.Format("0x{0:X2}: le due meta' sono uguali", 0x50 + s));
                 if (a[2] != 0x0C) throw new Fermo(string.Format("0x{0:X2}: non e' DDR4 ({1:X2})", 0x50 + s, a[2]));
                 bool c1 = Crc(a, 0, 126) == (a[126] | a[127] << 8), c2 = Crc(a, 128, 126) == (a[254] | a[255] << 8);
                 var m = new Modulo { Slot = s, Spd = a, Sigla = Encoding.ASCII.GetString(a, 329, 20).Trim(' ', '\0') };
@@ -261,7 +297,7 @@ namespace ProvaRam
                 if (!c1) throw new Fermo("Dati di configurazione letti male");
                 l.Add(m);
             }
-            if (l.Count == 0) throw new Fermo("Nessun modulo trovato");
+            if (l.Count != Attesi) throw new Fermo("Moduli letti: " + l.Count + ", attesi " + Attesi);
             return l;
         }
 
@@ -326,7 +362,7 @@ namespace ProvaRam
         {
             int e;
             g.Blocca();
-            try { return g.Risponde(a, out e); } finally { g.Libera(); }
+            try { return g.RispondeSicuro(a, out e); } finally { g.Libera(); }
         }
 
         bool Ene(int a)
