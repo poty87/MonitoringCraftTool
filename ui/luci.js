@@ -95,15 +95,16 @@ function renderLuci() {
       ${m.effetto === "onda" ? `<label>Velocità <input type="range" id="mouse-vel" min="0" max="100" step="10" value="${m.velocita}"></label>` : ""}
     </div>`;
 
-  const row = (id, name, sub) => {
+  const row = (id, name, sub, none) => {
     const c = s.canali[id];
-    return `<div class="kb-tools luci-row"><span class="luci-name">${id === "scheda" ? name : `<input type="text" data-name="${id}" maxlength="40" value="${esc(s.nomi?.[id] ?? "")}" placeholder="${name}" title="Clicca per dare un nome">`}<small>${s.nomi?.[id] ? name : sub}</small></span>
-      <label>Effetto <select data-fx="${id}">${luciOptions(LUCI_BOARD_FX, c?.effetto ?? "")}</select></label>
+    return `<div class="kb-tools luci-row"><span class="luci-name">${id === "scheda" || id === "chipset" ? name : `<input type="text" data-name="${id}" maxlength="40" value="${esc(s.nomi?.[id] ?? "")}" placeholder="${name}" title="Clicca per dare un nome">`}<small>${s.nomi?.[id] ? name : sub}</small></span>
+      <label>Effetto <select data-fx="${id}">${luciOptions(none ? { ...LUCI_BOARD_FX, "": none } : LUCI_BOARD_FX, c?.effetto ?? "")}</select></label>
       ${LUCI_NO_COLOR.has(c?.effetto ?? "") ? "" : `<label>Colore <input type="color" data-color="${id}" value="${c.colore || "#ffffff"}"></label>`}</div>`;
   };
   const fixed = s.canali.scheda;
   $("board-body").innerHTML = !board ? "" : [
-    board.fissi ? row("scheda", "Scheda madre", `${board.fissi - board.rgb} luci integrate`) : "",
+    board.fissi ? row("scheda", "Scheda madre", `${board.fissi - board.rgb - (board.chipset ?? 0)} luci integrate`) : "",
+    board.chipset ? row("chipset", "Chipset", `${board.chipset} luci integrate`, "Come la scheda madre") : "",
     board.rgb_separati ? row("rgb", "Connettori RGB a 12 V", "strisce non indirizzabili")
       : board.rgb && fixed && !LUCI_NO_COLOR.has(fixed.effetto)
       ? `<div class="kb-tools luci-row"><span class="luci-name">Connettori RGB a 12 V<small>stesso effetto della scheda madre</small></span>

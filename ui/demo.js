@@ -276,7 +276,7 @@
         case "gpu_profile_apply": demoGpu.attivo = a.nome; return a.nome ? `${a.nome} applicato: 127 punti della curva, limite di potenza 100% (350 W)` : "Curva di fabbrica ripristinata, limite di potenza 100% (350 W)";
         case "luci_get": return structuredClone(demoLuci);
         case "luci_save": demoLuci = structuredClone(a.config); return;
-        case "luci_status": return { mouse: { nome: "ASUS ROG Pugio" }, mouse_errore: null, scheda: { firmware: "AULA3-6K75-0206", fissi: 8, rgb: 2, argb: 2, rgb_separati: true }, scheda_errore: null };
+        case "luci_status": return { mouse: { nome: "ASUS ROG Pugio" }, mouse_errore: null, scheda: { firmware: "AULA3-6K75-0206", fissi: 8, rgb: 2, argb: 2, rgb_separati: true, chipset: 3 }, scheda_errore: null };
         case "keyboard_get": return structuredClone(demoKb);
         case "keyboard_save": demoKb = structuredClone(a.config); return;
         case "keyboard_status": return { tastiera: { nome: "ASUS TUF Gaming K7", layout: 208, firmware: "01.00.53" }, errore: null, conflitto: true };

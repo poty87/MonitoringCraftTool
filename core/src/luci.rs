@@ -50,7 +50,7 @@ impl Default for Channel {
 pub struct BoardConfig {
     pub gestita: bool,
     pub luminosita: u8,
-    /// "scheda" (luci integrate), "rgb" (connettori a 12 V; se il controller non li separa hanno
+    /// "scheda" (luci integrate), "chipset" (se manca segue la scheda), "rgb" (connettori a 12 V; se il controller non li separa hanno
     /// l'effetto della scheda ma colore proprio), "argb1", "argb2"... Un canale assente non viene toccato.
     pub canali: BTreeMap<String, Channel>,
     /// Nomi dati dall'utente ai connettori, solo per l'interfaccia.
@@ -118,11 +118,16 @@ pub struct BoardInfo {
     pub argb: u8,
     /// I connettori a 12 V hanno un effetto proprio.
     pub rgb_separati: bool,
+    /// LED vicino al chipset comandabili a parte.
+    pub chipset: u8,
     /// Canali delle luci integrate (e dei connettori a 12 V, se non separati).
     #[serde(skip)]
     fixed_channels: Vec<u8>,
     #[serde(skip)]
     rgb_channels: Vec<u8>,
+    /// LED del chipset: con un canale per LED il numero vale anche come canale.
+    #[serde(skip)]
+    chipset_leds: Vec<u8>,
     #[serde(skip)]
     argb_channels: Vec<u8>,
 }
@@ -140,6 +145,12 @@ impl BoardInfo {
         let (strips, board): (Vec<_>, Vec<_>) = fixed.iter().partition(|c| c.2 == 0x11);
         let rgb_separati = rgb > 0 && strips.len() == usize::from(rgb) && !board.is_empty();
         let numbers = |v: &[&(u8, u8, u8)]| v.iter().map(|c| c.0).collect::<Vec<_>>();
+        // Posizione 3 = chipset. Si separa solo se il LED n e' il canale n.
+        let one_per_led = fixed.len() == usize::from(fissi) && fixed.iter().enumerate().all(|(i, c)| usize::from(c.0) == i);
+        let mut chipset_leds: Vec<u8> = fixed.iter().filter(|c| one_per_led && c.2 == 3).map(|c| c.0).collect();
+        if chipset_leds.len() == board.len() {
+            chipset_leds.clear(); // non c'e' altro da cui separarli
+        }
         let mut rgb_channels = vec![];
         let (fixed_channels, argb_channels) = match headers {
             Some(h) if !fixed.is_empty() || (fissi == 0 && !h.is_empty()) => {
@@ -157,7 +168,18 @@ impl BoardInfo {
                 (vec![0], (first..first + argb).collect())
             }
         };
-        Self { firmware, fissi, rgb, argb, rgb_separati: !rgb_channels.is_empty(), fixed_channels, rgb_channels, argb_channels }
+        Self {
+            firmware,
+            fissi,
+            rgb,
+            argb,
+            rgb_separati: !rgb_channels.is_empty(),
+            chipset: chipset_leds.len() as u8,
+            fixed_channels,
+            rgb_channels,
+            chipset_leds,
+            argb_channels,
+        }
     }
 }
 
@@ -194,11 +216,18 @@ pub fn board_packets(c: &BoardConfig, info: &BoardInfo) -> Vec<Packet> {
             send(&info.rgb_channels, ch, (first_strip..info.fissi).map(|i| (i, color(ch))).collect());
         }
     }
+    // Senza una scelta propria il chipset resta insieme alla scheda madre.
+    let chipset = c.canali.get("chipset").filter(|_| info.chipset > 0);
+    if let Some(ch) = chipset {
+        send(&info.chipset_leds, ch, info.chipset_leds.iter().map(|i| (*i, color(ch))).collect());
+    }
     if info.fissi > 0 {
         if let Some(ch) = c.canali.get("scheda") {
             let strip = color(c.canali.get("rgb").unwrap_or(ch));
             let last = if info.rgb_separati { first_strip } else { info.fissi };
-            send(&info.fixed_channels, ch, (0..last).map(|i| (i, if i < first_strip { color(ch) } else { strip })).collect());
+            let own = |i: &u8| chipset.is_none() || !info.chipset_leds.contains(i);
+            let channels: Vec<u8> = info.fixed_channels.iter().copied().filter(own).collect();
+            send(&channels, ch, (0..last).filter(own).map(|i| (i, if i < first_strip { color(ch) } else { strip })).collect());
         }
     }
     for (i, channel) in info.argb_channels.iter().enumerate() {
@@ -391,6 +420,15 @@ mod tests {
         let p = board_packets(&c, &b);
         assert_eq!(p.len(), 3 + 7);
         assert_eq!(p[9][..4], [0xEC, 0x36, 0, 0b11_1111]);
+        // Chipset con un effetto suo: tre canali a testa e colori separati.
+        assert_eq!((b.chipset, &b.chipset_leds[..]), (3, &[3, 4, 5][..]));
+        c.canali.remove("rgb");
+        c.canali.insert("chipset".into(), Channel { effetto: "respiro".into(), colore: "#070809".into() });
+        let p = board_packets(&c, &b);
+        assert_eq!(p.iter().map(|p| (p[1], p[2], p[5])).take(3).collect::<Vec<_>>(), [(0x35, 3, 2), (0x35, 4, 2), (0x35, 5, 2)]);
+        assert_eq!((p[3][3], p[3][14..17].to_vec()), (0b11_1000, vec![7, 8, 9]));
+        assert_eq!(p[4..7].iter().map(|p| (p[2], p[5])).collect::<Vec<_>>(), [(0, 1), (1, 1), (2, 1)]);
+        assert_eq!((p.len(), p[7][3]), (8, 0b111));
     }
 
     #[test]
