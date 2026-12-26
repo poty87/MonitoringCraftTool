@@ -11,6 +11,7 @@
 //! - `sources::llm`: Ollama, LM Studio, llama.cpp
 
 pub mod aura;
+pub mod effetti;
 pub mod fans;
 pub mod gpupower;
 pub mod hid;

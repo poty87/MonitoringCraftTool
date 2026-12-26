@@ -1053,6 +1053,17 @@ fn main() {
                     let (alarm_status, fire) = e.alarms.check(sample.t, |id| {
                         cat.sensors.iter().position(|s| s.id == id).map(|i| sample.values[i])
                     });
+                    // Luci che seguono la temperatura della CPU.
+                    let cpu_temp = |any: bool| {
+                        cat.sensors.iter().position(|s| {
+                            let name = s.name.to_lowercase();
+                            s.category == "Temperature"
+                                && cat.hardware.iter().any(|h| h.id == s.hw && h.kind == mct_core::kind::CPU)
+                                && (any || name.contains("package") || name.contains("tctl"))
+                        })
+                    };
+                    let value = cpu_temp(false).or_else(|| cpu_temp(true)).map(|i| sample.values[i]).filter(|v| v.is_finite());
+                    mct_core::effetti::set_cpu_temp(value);
                     // Ventole: curva del profilo attivo, inviata a LibreHardwareMonitor.
                     let lhm_ok = sample.sources.iter().any(|s| s.name == "LibreHardwareMonitor" && s.ok);
                     if lhm_ok && !e.lhm_was_ok {

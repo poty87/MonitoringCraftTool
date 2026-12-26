@@ -2,8 +2,23 @@
 // sui dispositivi e si salva da sola; le zone senza colore non vengono toccate.
 const LUCI_ZONES = ["Logo", "Rotella", "Base"];
 const LUCI_MOUSE_FX = { fisso: "Fisso", respiro: "Respiro", ciclo: "Ciclo di colori", onda: "Onda arcobaleno", reattivo: "Reattivo ai clic", cometa: "Cometa" };
-const LUCI_BOARD_FX = { "": "Non gestire", fisso: "Fisso", respiro: "Respiro", lampeggio: "Lampeggio", ciclo: "Ciclo di colori", arcobaleno: "Arcobaleno", inseguimento: "Inseguimento", onda: "Onda arcobaleno", spento: "Spento" };
+const LUCI_BOARD_FX = { "": "Non gestire", fisso: "Fisso", respiro: "Respiro", lampeggio: "Lampeggio", ciclo: "Ciclo di colori", arcobaleno: "Arcobaleno", inseguimento: "Inseguimento", onda: "Onda", scorrimento: "Bande in movimento", rimbalzo: "Rimbalzo", riempimento: "Riempimento", stelle: "Cielo stellato", fuoco: "Fuoco", temperatura: "Temperatura della CPU", spento: "Spento" };
 const LUCI_NO_COLOR = new Set(["", "spento", "ciclo", "arcobaleno", "onda"]);
+// Senza colori scelti questi effetti usano i propri.
+const LUCI_OWN = { ciclo: "Arcobaleno", arcobaleno: "Arcobaleno", onda: "Arcobaleno", fuoco: "Fiamme", temperatura: "Blu, verde, rosso" };
+const LUCI_APP_ONLY = new Set(["scorrimento", "rimbalzo", "riempimento", "stelle", "fuoco", "temperatura"]);
+const LUCI_MAX_COLORS = 8;
+const LUCI_PALETTES = {
+  Neon: ["#ff00c8", "#7a00ff", "#00c8ff"],
+  Tramonto: ["#ff2a00", "#ff7a00", "#ff0060", "#7000a0"],
+  Oceano: ["#0010ff", "#0080ff", "#00ffd0"],
+  Foresta: ["#00ff20", "#60ff00", "#00a060"],
+  Ghiaccio: ["#ffffff", "#60c0ff", "#0040ff"],
+  Lava: ["#ff0000", "#ff5000", "#ffb000"],
+  "Bianco e rosso": ["#ffffff", "#ff0000"],
+};
+/** Colori mostrati per un canale: quelli scelti, o l'unico. */
+const luciColors = (c) => (c.colori?.length > 1 ? c.colori : [c.colore || "#ffffff"]);
 // 0 = la decide la scheda madre; le altre le calcola l'app.
 const RAM_FX = { fisso: "Fisso", respiro: "Respiro", lampeggio: "Lampeggio", ciclo: "Ciclo di colori", arcobaleno: "Arcobaleno", inseguimento: "Inseguimento", spento: "Spento" };
 const LUCI_SPEEDS = ["Standard", "Molto lenta", "Lenta", "Media", "Veloce", "Molto veloce"];
@@ -25,7 +40,8 @@ function luciSection() {
       <div class="prof-msg" id="luci-msg"></div>
       <p class="help">Comprende le luci della scheda madre e quello che è collegato ai suoi connettori RGB (strisce, waterblock, ventole).
         Per capire cosa c'è su un connettore, dagli un colore e guarda cosa cambia. Poi clicca il nome del connettore per rinominarlo. I connettori su "Non gestire" non vengono toccati.
-        Con la velocità "Standard" l'effetto lo esegue la scheda madre; con le altre lo calcola l'app, che deve restare aperta (va bene anche ridotta a icona).
+        Con <b>+</b> aggiungi fino a 8 colori: l'effetto usa quelli, e con "Fisso" ogni colore va a un gruppo di LED. "Lunghezza" dice dopo quanti LED il disegno si ripete: regolala guardando le ventole.
+        Con un colore solo e la velocità "Standard" l'effetto lo esegue la scheda madre; negli altri casi lo calcola l'app, che deve restare aperta (va bene anche ridotta a icona).
         Quando l'app smette di gestire le luci, resta l'ultimo effetto fino al riavvio del PC.</p>
     </section>
     <section class="card" id="sec-ram"><div class="card-head"><h2>RAM</h2><span class="kb-stat" id="ram-stat"></span></div>
@@ -61,7 +77,11 @@ function initLuci() {
   });
   $("board-body").addEventListener("input", (e) => {
     const s = luciCfg.scheda, id = e.target.dataset.color;
-    if (id) (s.canali[id] ??= { effetto: "fisso", colore: "" }).colore = e.target.value;
+    if (id) {
+      const c = (s.canali[id] ??= { effetto: "fisso", colore: "" }), i = +(e.target.dataset.i ?? 0);
+      if (c.colori?.length > 1) c.colori[i] = e.target.value;
+      if (i === 0) c.colore = e.target.value;
+    } else if (e.target.dataset.len) s.canali[e.target.dataset.len].lunghezza = +e.target.value;
     else if (e.target.id === "board-lum") s.luminosita = +e.target.value;
     else return;
     luciSave();
@@ -74,10 +94,25 @@ function initLuci() {
       if (v) s.nomi[named] = v; else delete s.nomi[named];
       return luciCommit();
     }
+    if (e.target.dataset.inv) { s.canali[e.target.dataset.inv].inverso = e.target.checked; return luciSave(); }
+    if (e.target.dataset.pal) {
+      const c = s.canali[e.target.dataset.pal], p = LUCI_PALETTES[e.target.value];
+      if (p) { c.colori = [...p]; c.colore = p[0]; } else c.colori = [];
+      return luciCommit();
+    }
     if (e.target.dataset.vel) { s.canali[e.target.dataset.vel].velocita = +e.target.value; return luciCommit(); }
     if (!id) return;
     if (!e.target.value) { delete s.canali[id]; if (id === "scheda" && !luciStat?.scheda?.rgb_separati) delete s.canali.rgb; }
-    else s.canali[id] = { velocita: 0, colore: "#ffffff", ...s.canali[id], effetto: e.target.value };
+    else s.canali[id] = { velocita: 0, colori: [], lunghezza: 0, inverso: false, colore: "#ffffff", ...s.canali[id], effetto: e.target.value };
+    luciCommit();
+  });
+  $("board-body").addEventListener("click", (e) => {
+    const { add, del } = e.target.dataset, c = luciCfg.scheda.canali[add ?? del];
+    if (!c) return;
+    const list = [...luciColors(c)];
+    if (add) list.push(LUCI_OWN[c.effetto] && !c.colori?.length ? "#0040ff" : "#ffffff"); else list.pop();
+    c.colori = list.length > 1 ? list : [];
+    c.colore = list[0];
     luciCommit();
   });
   $("ram-on").addEventListener("change", (e) => {
@@ -136,7 +171,7 @@ function renderRam() {
   $("ram-body").innerHTML = `<div class="kb-tools luci-row">
       <label>Effetto <select id="ram-fx">${luciOptions(RAM_FX, r.effetto)}</select></label>
       ${noColor ? "" : `<label>Colore <input type="color" id="ram-color" value="${r.colori[0]}"></label>`}
-      ${r.effetto === "fisso" ? `<label>Per LED ${r.colori.map((c, i) => `<input type="color" data-led="${i}" value="${c}" title="LED ${i + 1}">`).join("")}</label>` : ""}
+      ${!noColor ? `<label>Per LED ${r.colori.map((c, i) => `<input type="color" data-led="${i}" value="${c}" title="LED ${i + 1}">`).join("")}</label>` : ""}
       ${["fisso", "spento"].includes(r.effetto) ? "" : `<label>Velocità <select id="ram-vel">${LUCI_SPEEDS.slice(1).map((v, i) => `<option value="${i + 1}" ${i + 1 === r.velocita ? "selected" : ""}>${v}</option>`).join("")}</select></label>`}
       ${noColor ? "" : `<label>Luminosità <input type="range" id="ram-lum" min="0" max="100" step="5" value="${r.luminosita}"></label>`}
     </div>`;
@@ -182,8 +217,26 @@ function renderLuci() {
     const c = s.canali[id];
     return `<div class="kb-tools luci-row"><span class="luci-name">${id === "scheda" || id === "chipset" ? name : `<input type="text" data-name="${id}" maxlength="40" value="${esc(s.nomi?.[id] ?? "")}" placeholder="${name}" title="Clicca per dare un nome">`}<small>${s.nomi?.[id] ? name : sub}</small></span>
       <label>Effetto <select data-fx="${id}">${luciOptions(none ? { ...LUCI_BOARD_FX, "": none } : LUCI_BOARD_FX, c?.effetto ?? "")}</select></label>
-      ${LUCI_NO_COLOR.has(c?.effetto ?? "") ? "" : `<label>Colore <input type="color" data-color="${id}" value="${c.colore || "#ffffff"}"></label>`}
-      ${["", "fisso", "spento"].includes(c?.effetto ?? "") ? "" : `<label>Velocità <select data-vel="${id}">${LUCI_SPEEDS.map((v, i) => `<option value="${i}" ${i === (c.velocita ?? 0) ? "selected" : ""}>${v}</option>`).join("")}</select></label>`}</div>`;
+      ${palette(id, c)}
+      ${["", "fisso", "spento", "temperatura"].includes(c?.effetto ?? "") ? "" : `<label>Velocità <select data-vel="${id}">${LUCI_SPEEDS.map((v, i) => i === 0 && (LUCI_APP_ONLY.has(c.effetto) || c.colori?.length > 1) ? "" : `<option value="${i}" ${i === speed(c) ? "selected" : ""}>${v}</option>`).join("")}</select></label>`}
+      ${pattern(id, c)}</div>`;
+  };
+  // Un effetto calcolato dall'app senza velocita' scelta va a quella media.
+  const speed = (c) => c.velocita || (LUCI_APP_ONLY.has(c.effetto) || c.colori?.length > 1 ? 3 : 0);
+  const palette = (id, c) => {
+    if (!c || !c.effetto || c.effetto === "spento") return "";
+    const list = luciColors(c), many = c.colori?.length > 1, own = LUCI_OWN[c.effetto], name = Object.keys(LUCI_PALETTES).find((k) => LUCI_PALETTES[k].join() === list.join());
+    return `<label>Colori <select data-pal="${id}">
+        <option value="">${own ?? "Uno"}</option>${many && !name ? `<option selected>Miei (${list.length})</option>` : ""}
+        ${Object.keys(LUCI_PALETTES).map((k) => `<option ${k === name ? "selected" : ""}>${k}</option>`).join("")}</select></label>
+      <span class="luci-colors">${own && !many ? "" : list.map((h, i) => `<input type="color" data-color="${id}" data-i="${i}" value="${h}" title="Colore ${i + 1}">`).join("")}
+        ${list.length < LUCI_MAX_COLORS ? `<button data-add="${id}" title="Aggiungi un colore">+</button>` : ""}${many ? `<button data-del="${id}" title="Togli l'ultimo colore">−</button>` : ""}</span>`;
+  };
+  // Lunghezza e verso contano solo dove il disegno si vede lungo la fila di LED.
+  const pattern = (id, c) => {
+    if (!c || ["", "spento", "respiro", "lampeggio", "ciclo", "stelle", "fuoco", "temperatura"].includes(c.effetto) || (c.effetto === "fisso" && !(c.colori?.length > 1))) return "";
+    return `${id.startsWith("argb") ? `<label title="LED dopo cui il disegno si ripete">Lunghezza <input type="range" data-len="${id}" min="4" max="60" step="1" value="${c.lunghezza || 16}"></label>` : ""}
+      <label><input type="checkbox" data-inv="${id}" ${c.inverso ? "checked" : ""}> Al contrario</label>`;
   };
   const fixed = s.canali.scheda;
   $("board-body").innerHTML = !board ? "" : [
