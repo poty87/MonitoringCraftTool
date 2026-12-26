@@ -5,6 +5,7 @@ mod alarms;
 mod gpuprof;
 mod keyboard;
 mod lhm;
+mod luci;
 mod profiles;
 mod settings;
 mod update;
@@ -232,6 +233,11 @@ fn backup_restore_files(json: String, state: tauri::State<'_, AppState>, app: ta
         let c = keyboard::load();
         let _ = keyboard::send(mct_core::keyboard::Cmd::Config(c.clone()));
         let _ = app.emit("keyboard", &c);
+    }
+    if done.iter().any(|f| f == "luci.json") {
+        let c = luci::load();
+        let _ = luci::send(mct_core::luci::Cmd::Config(c.clone()));
+        let _ = app.emit("luci", &c);
     }
     if done.iter().any(|f| f == "gpu-profili.json") {
         let _ = app.emit("gpu-profiles", gpuprof::load());
@@ -907,6 +913,7 @@ fn main() {
             }
 
             keyboard::start();
+            luci::start();
             let monitor = Monitor::new();
             let info = monitor.system_info();
             let engine = Arc::new(Mutex::new(Engine {
@@ -944,6 +951,7 @@ fn main() {
                     ("gpu-profili.json", gpuprof::config_file()),
                     ("ventole.json", fans_file()),
                     ("tastiera.json", keyboard::file()),
+                    ("luci.json", luci::file()),
                     ("profili.json", profiles::config_file()),
                 ],
             };
@@ -1146,7 +1154,10 @@ fn main() {
             keyboard::keyboard_status,
             keyboard::keyboard_import,
             keyboard::keyboard_asus_service,
-            keyboard::keyboard_boot_color
+            keyboard::keyboard_boot_color,
+            luci::luci_get,
+            luci::luci_save,
+            luci::luci_status
         ])
         .build(tauri::generate_context!())
         .expect("errore all'avvio di MonitoringCraftTool");

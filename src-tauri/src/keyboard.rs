@@ -1,7 +1,8 @@
 //! Illuminazione della tastiera: configurazione su file e comandi per l'interfaccia.
 //! Il lavoro vero (HID, colori rimandati a intervalli) e' in `mct_core::keyboard`.
 
-use mct_core::keyboard::{parse_hex, run, Cmd, KbConfig, KbStatus};
+use mct_core::hid::parse_hex;
+use mct_core::keyboard::{run, Cmd, KbConfig, KbStatus};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};

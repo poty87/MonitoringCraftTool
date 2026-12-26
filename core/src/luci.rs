@@ -1,0 +1,365 @@
+//! Luci del mouse (ASUS ROG Pugio) e della scheda madre ASUS con controller AURA USB.
+//! Gli effetti li eseguono i dispositivi: si mandano solo quando cambiano o quando il dispositivo
+//! viene ricollegato, e non si scrive mai nella loro memoria permanente.
+//! Comandi ricavati dal protocollo documentato dal progetto OpenRGB.
+
+use crate::hid::{packet, parse_hex, scale, Hid, Model, Packet};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, SystemTime};
+
+const CHECK: Duration = Duration::from_secs(10);
+
+// ----- configurazione
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct MouseConfig {
+    pub gestito: bool,
+    /// "fisso", "respiro", "ciclo", "onda", "reattivo", "cometa"
+    pub effetto: String,
+    /// Logo, rotella, base. Vuoto = zona non impostata, non viene toccata.
+    pub colori: [String; 3],
+    pub luminosita: u8,
+    pub velocita: u8,
+}
+
+impl Default for MouseConfig {
+    fn default() -> Self {
+        Self { gestito: false, effetto: "fisso".into(), colori: Default::default(), luminosita: 100, velocita: 50 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Channel {
+    /// "spento", "fisso", "respiro", "lampeggio", "ciclo", "arcobaleno", "inseguimento", "onda"
+    pub effetto: String,
+    pub colore: String,
+}
+
+impl Default for Channel {
+    fn default() -> Self {
+        Self { effetto: "fisso".into(), colore: "#ffffff".into() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct BoardConfig {
+    pub gestita: bool,
+    pub luminosita: u8,
+    /// "scheda" (luci integrate), "rgb" (connettori a 12 V, stesso effetto della scheda ma colore
+    /// proprio), "argb1", "argb2"... Un canale assente non viene toccato.
+    pub canali: BTreeMap<String, Channel>,
+}
+
+impl Default for BoardConfig {
+    fn default() -> Self {
+        Self { gestita: false, luminosita: 100, canali: BTreeMap::new() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct LuciConfig {
+    pub mouse: MouseConfig,
+    pub scheda: BoardConfig,
+}
+
+// ----- mouse
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct MouseInfo {
+    pub nome: String,
+}
+
+/// `51 28 zona 00 effetto luminosita' R G B verso casuale velocita'`; zona 3 = tutto il mouse.
+pub fn mouse_packets(c: &MouseConfig) -> Vec<Packet> {
+    let (mode, per_zone) = match c.effetto.as_str() {
+        "fisso" => (0, true),
+        "respiro" => (1, true),
+        "ciclo" => (2, false),
+        "onda" => (3, false),
+        "reattivo" => (4, true),
+        "cometa" => (5, false),
+        _ => return vec![],
+    };
+    let brightness = (c.luminosita.min(100) + 12) / 25; // 0-4
+    let speed = if mode == 3 { 255 - (u16::from(c.velocita.min(100)) * 254 / 100) as u8 } else { 0 }; // 255 = lento
+    let make = |zone: u8, [r, g, b]: [u8; 3]| packet(0, &[0x51, 0x28, zone, 0, mode, brightness, r, g, b, 0, 0, speed]);
+    let zones = c.colori.iter().enumerate().filter_map(|(i, h)| Some((i as u8, parse_hex(h)?)));
+    if per_zone {
+        zones.map(|(z, rgb)| make(z, rgb)).collect()
+    } else {
+        vec![make(3, zones.map(|(_, rgb)| rgb).next().unwrap_or([255; 3]))]
+    }
+}
+
+fn open_mouse() -> Result<Option<(Hid, MouseInfo)>, String> {
+    const MODELS: [Model; 1] = [Model { pid: 0x1846, nome: "ASUS ROG Pugio", interface: 2, usage_page: 0xFF01 }];
+    Ok(Hid::open(&MODELS)?.map(|(hid, m)| (hid, MouseInfo { nome: m.nome.into() })))
+}
+
+// ----- scheda madre
+
+const REPORT: u8 = 0xEC;
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct BoardInfo {
+    pub firmware: String,
+    /// LED comandati a gruppi, compresi i connettori a 12 V (gli ultimi).
+    pub fissi: u8,
+    pub rgb: u8,
+    /// Connettori per strisce indirizzabili.
+    pub argb: u8,
+    #[serde(skip)]
+    fixed_channel: u8,
+    #[serde(skip)]
+    argb_channels: Vec<u8>,
+}
+
+impl BoardInfo {
+    /// `table`: tabella di configurazione del controller; `channels`: canali che dichiara (numero, tipo).
+    fn new(firmware: String, table: &[u8], channels: &[(u8, u8)]) -> Self {
+        let (fissi, argb) = (table[0x1B], table[0x02]);
+        let rgb = if table[0x1D] <= fissi { table[0x1D] } else { 0 };
+        // Tipo 0x1n = luci fisse, 0x2n = connettore indirizzabile n.
+        let fixed = channels.iter().find(|(_, t)| t & 0xF0 == 0x10).map(|c| c.0);
+        let headers: Option<Vec<u8>> = (0..argb).map(|i| channels.iter().find(|(_, t)| *t == 0x20 | i).map(|c| c.0)).collect();
+        let (fixed_channel, argb_channels) = match (fixed, headers) {
+            (Some(f), Some(h)) => (f, h),
+            (None, Some(h)) if fissi == 0 && !h.is_empty() => (0, h),
+            // Il controller non li dichiara: prima le strisce sugli AR32, altrimenti prima la scheda.
+            _ if firmware.starts_with("AULA3-AR32") => (argb, (0..argb).collect()),
+            _ => {
+                let first = u8::from(fissi > 0);
+                (0, (first..first + argb).collect())
+            }
+        };
+        Self { firmware, fissi, rgb, argb, fixed_channel, argb_channels }
+    }
+}
+
+pub fn board_packets(c: &BoardConfig, info: &BoardInfo) -> Vec<Packet> {
+    let mut out = vec![];
+    let color = |ch: &Channel| parse_hex(&ch.colore).map_or([0; 3], |rgb| scale(rgb, c.luminosita));
+    // `35 canale 00 00 effetto`, poi `36 maschera 00` + colori: ogni LED ha un bit e tre byte.
+    let mut send = |channel: u8, ch: &Channel, leds: Vec<(u8, [u8; 3])>| {
+        let mode = match ch.effetto.as_str() {
+            "spento" => 0,
+            "fisso" => 1,
+            "respiro" => 2,
+            "lampeggio" => 3,
+            "ciclo" => 4,
+            "arcobaleno" => 5,
+            "inseguimento" => 7,
+            "onda" => 11,
+            _ => return,
+        };
+        let mut p = packet(REPORT, &[0x36]);
+        let mut mask = 0u16;
+        for (led, rgb) in leds.into_iter().filter(|l| l.0 < 16) {
+            mask |= 1 << led;
+            let at = 5 + 3 * usize::from(led);
+            p[at..at + 3].copy_from_slice(&rgb);
+        }
+        p[2..4].copy_from_slice(&mask.to_be_bytes());
+        out.push(packet(REPORT, &[0x35, channel, 0, 0, mode]));
+        out.push(p);
+    };
+    if info.fissi > 0 {
+        if let Some(ch) = c.canali.get("scheda") {
+            let strip = color(c.canali.get("rgb").unwrap_or(ch));
+            let first_strip = info.fissi - info.rgb;
+            send(info.fixed_channel, ch, (0..info.fissi).map(|i| (i, if i < first_strip { color(ch) } else { strip })).collect());
+        }
+    }
+    for (i, channel) in info.argb_channels.iter().enumerate() {
+        if let Some(ch) = c.canali.get(&format!("argb{}", i + 1)) {
+            send(*channel, ch, vec![(info.fissi + i as u8, color(ch))]);
+        }
+    }
+    out
+}
+
+fn open_board() -> Result<Option<(Hid, BoardInfo)>, String> {
+    const MODELS: [Model; 1] = [Model { pid: 0x18F3, nome: "Controller luci della scheda madre", interface: 2, usage_page: 0xFF72 }];
+    let Some((hid, _)) = Hid::open(&MODELS)? else { return Ok(None) };
+    let firmware = hid
+        .ask(&packet(REPORT, &[0x82]), &[REPORT, 0x02])
+        .map(|r| r[2..18].iter().take_while(|b| b.is_ascii_graphic()).map(|b| *b as char).collect())
+        .unwrap_or_default();
+    let table = hid.ask(&packet(REPORT, &[0xB0]), &[REPORT, 0x30]).ok_or("Il controller luci della scheda madre non risponde")?;
+    let mut channels = vec![];
+    for n in 0..16 {
+        hid.write(&packet(REPORT, &[0x31, n]))?;
+        match hid.ask(&packet(REPORT, &[0xB1]), &[REPORT, 0x31, n]) {
+            Some(r) if r[3] != 0 => channels.push((n, r[3])),
+            _ => break,
+        }
+    }
+    Ok(Some((hid, BoardInfo::new(firmware, &table[4..64], &channels))))
+}
+
+// ----- thread
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct LuciStatus {
+    pub mouse: Option<MouseInfo>,
+    pub mouse_errore: Option<String>,
+    pub scheda: Option<BoardInfo>,
+    pub scheda_errore: Option<String>,
+}
+
+pub enum Cmd {
+    Config(LuciConfig),
+    Status(Sender<LuciStatus>),
+}
+
+/// Un dispositivo: aperto quando serve, riaperto se e' stato scollegato.
+struct Slot<T> {
+    dev: Option<(Hid, T)>,
+    error: Option<String>,
+    open: fn() -> Result<Option<(Hid, T)>, String>,
+    /// Domanda innocua, per capire se il dispositivo c'e' ancora.
+    ping: Packet,
+}
+
+impl<T> Slot<T> {
+    fn new(open: fn() -> Result<Option<(Hid, T)>, String>, ping: Packet) -> Self {
+        Self { dev: None, error: None, open, ping }
+    }
+
+    /// Restituisce true se il dispositivo e' stato appena aperto.
+    fn ensure(&mut self) -> bool {
+        if self.dev.as_ref().is_some_and(|(hid, _)| hid.write(&self.ping).is_ok()) {
+            return false;
+        }
+        self.dev = None;
+        match (self.open)() {
+            Ok(d) => {
+                self.error = None;
+                self.dev = d;
+            }
+            Err(e) => self.error = Some(e),
+        }
+        self.dev.is_some()
+    }
+
+    fn keep(&mut self, changed: bool, packets: impl Fn(&T) -> Vec<Packet>) {
+        let opened = self.ensure();
+        let Some((hid, info)) = self.dev.as_ref().filter(|_| changed || opened) else { return };
+        if let Err(e) = hid.send(&packets(info)) {
+            self.dev = None; // al prossimo giro si riapre e si rimanda tutto
+            self.error = Some(e);
+        }
+    }
+}
+
+pub fn run(rx: Receiver<Cmd>, config: LuciConfig) {
+    let mut config = config;
+    let mut mouse = Slot::new(open_mouse, packet(0, &[0x12, 0x00]));
+    let mut board = Slot::new(open_board, packet(REPORT, &[0x82]));
+    let (mut mouse_changed, mut board_changed) = (true, true);
+    loop {
+        if config.mouse.gestito {
+            mouse.keep(mouse_changed, |_| mouse_packets(&config.mouse));
+        }
+        if config.scheda.gestita {
+            board.keep(board_changed, |info| board_packets(&config.scheda, info));
+        }
+        let before = SystemTime::now();
+        let mut msg = if config.mouse.gestito || config.scheda.gestita {
+            match rx.recv_timeout(CHECK) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => return,
+            }
+        };
+        // Attesa molto piu' lunga del previsto: il PC era in sospensione, le luci vanno rimandate.
+        let slept = msg.is_none() && before.elapsed().map_or(true, |t| t > CHECK * 2);
+        (mouse_changed, board_changed) = (slept, slept);
+        // Trascinando un cursore le configurazioni arrivano a raffica: vale l'ultima.
+        while let Some(m) = msg {
+            match m {
+                Cmd::Config(c) => {
+                    mouse_changed |= c.mouse != config.mouse;
+                    board_changed |= c.scheda != config.scheda;
+                    config = c;
+                }
+                Cmd::Status(tx) => {
+                    // Un dispositivo aperto adesso non ha ancora ricevuto la sua configurazione.
+                    mouse_changed |= mouse.ensure();
+                    board_changed |= board.ensure();
+                    let _ = tx.send(LuciStatus {
+                        mouse: mouse.dev.as_ref().map(|d| d.1.clone()),
+                        mouse_errore: mouse.error.clone(),
+                        scheda: board.dev.as_ref().map(|d| d.1.clone()),
+                        scheda_errore: board.error.clone(),
+                    });
+                }
+            }
+            msg = rx.try_recv().ok();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mouse_zones_and_effects() {
+        let mut c = MouseConfig { colori: ["#010203".into(), "".into(), "#040506".into()], ..Default::default() };
+        let p = mouse_packets(&c);
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0][..13], [0, 0x51, 0x28, 0, 0, 0, 4, 1, 2, 3, 0, 0, 0]);
+        assert_eq!(p[1][3], 2);
+        c.effetto = "onda".into();
+        c.velocita = 100;
+        let p = mouse_packets(&c);
+        assert_eq!(p.len(), 1);
+        assert_eq!((p[0][3], p[0][5], p[0][12]), (3, 3, 1));
+    }
+
+    fn table(fissi: u8, rgb: u8, argb: u8) -> [u8; 60] {
+        let mut t = [0; 60];
+        (t[0x1B], t[0x1D], t[0x02]) = (fissi, rgb, argb);
+        t
+    }
+
+    #[test]
+    fn board_channels() {
+        let b = BoardInfo::new("AULA3-6K75".into(), &table(8, 2, 2), &[]);
+        assert_eq!((b.fixed_channel, b.argb_channels), (0, vec![1, 2]));
+        let b = BoardInfo::new("AULA3-AR32-0304".into(), &table(8, 2, 3), &[]);
+        assert_eq!((b.fixed_channel, b.argb_channels), (3, vec![0, 1, 2]));
+        let b = BoardInfo::new("X".into(), &table(8, 2, 2), &[(0, 0x10), (1, 0x11), (3, 0x20), (4, 0x21)]);
+        assert_eq!((b.fixed_channel, b.argb_channels), (0, vec![3, 4]));
+    }
+
+    #[test]
+    fn board_colors() {
+        let info = BoardInfo::new("AULA3-6K75".into(), &table(4, 1, 2), &[]);
+        let ch = |e: &str, c: &str| Channel { effetto: e.into(), colore: c.into() };
+        let mut c = BoardConfig { luminosita: 50, ..Default::default() };
+        assert!(board_packets(&c, &info).is_empty());
+        c.canali.insert("scheda".into(), ch("fisso", "#020406"));
+        c.canali.insert("rgb".into(), ch("fisso", "#ffffff"));
+        c.canali.insert("argb2".into(), ch("ciclo", "#080808"));
+        let p = board_packets(&c, &info);
+        assert_eq!(p.len(), 4);
+        assert_eq!(p[0][..6], [0xEC, 0x35, 0, 0, 0, 1]);
+        assert_eq!(p[1][..18], [0xEC, 0x36, 0, 0b1111, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 127, 127, 127, 0]);
+        assert_eq!(p[2][..6], [0xEC, 0x35, 2, 0, 0, 4]);
+        assert_eq!(p[3][..4], [0xEC, 0x36, 0, 0b10_0000]);
+        assert_eq!(p[3][20..23], [4, 4, 4]);
+    }
+}

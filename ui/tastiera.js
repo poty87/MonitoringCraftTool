@@ -1,4 +1,4 @@
-// Regolazioni > Tastiera: colori dei singoli tasti sulle tastiere ASUS supportate.
+// Regolazioni > Luci > Tastiera: colori dei singoli tasti sulle tastiere ASUS supportate.
 // Ogni modifica va subito sulla tastiera e si salva da sola (il backend rimanda i colori
 // ogni pochi secondi, cosi' tornano dopo riavvii, sospensioni e scollegamenti).
 
@@ -61,6 +61,9 @@ function kbKeys(schema) {
   return out;
 }
 
+// Effetti eseguiti dalla tastiera stessa.
+const KB_FX = { respiro: "Respiro", ciclo: "Ciclo di colori", onda: "Onda", reattivo: "Reattivo (tasti premuti)", increspatura: "Increspatura (tasti premuti)", stelle: "Notte stellata", corrente: "Corrente", pioggia: "Pioggia" };
+
 // ------------------------------------------------------------------ stato
 const KB_COLORS = ["#ffffff", "#ff0000", "#ff5000", "#ffb400", "#00ff00", "#00ffc8", "#00a0ff", "#0000ff", "#8c00ff", "#ff00a0", "#000000"];
 let kbCfg = null, kbStat = null, kbSel = new Set(), kbUndo = [], kbKeysNow = [], kbLastSave = 0;
@@ -76,7 +79,7 @@ function kbSchema() {
 // La tastiera non permette di leggere i colori: un tasto senza colore e' "non impostato",
 // l'app non gli manda nulla e lo disegna tratteggiato.
 function kbNewProfile(nome, from) {
-  return { nome, luminosita: from?.luminosita ?? 100, tasti: { ...from?.tasti } };
+  return { nome, luminosita: from?.luminosita ?? 100, tasti: { ...from?.tasti }, effetto: from?.effetto ? { ...from.effetto } : null };
 }
 /** Configurazione letta dal disco o ripristinata da un backup. */
 function kbLoaded(cfg) {
@@ -88,7 +91,7 @@ function kbLoaded(cfg) {
 
 // ------------------------------------------------------------------ interfaccia
 function kbSection() {
-  return `<section class="card" id="sec-kb"><div class="card-head"><h2>Illuminazione della tastiera</h2><span class="kb-stat" id="kb-stat"></span></div>
+  return `<section class="card" id="sec-kb"><div class="card-head"><h2>Tastiera</h2><span class="kb-stat" id="kb-stat"></span></div>
     <div class="unavail-note" id="kb-note" hidden></div>
     <label class="chk"><input type="checkbox" id="kb-on"> Gestisci i colori con quest'app</label>
     <div id="kb-body">
@@ -99,24 +102,33 @@ function kbSection() {
         <label>Profilo <select id="kb-prof"></select></label>
         <button id="kb-new">Nuovo profilo</button><button id="kb-ren">Rinomina</button><button id="kb-del">Elimina</button><button id="kb-imp">Importa i colori da ASUS</button>
       </div>
+      <div class="kb-tools luci-row" id="kb-fx-row">
+        <label>Effetto <select id="kb-fx"><option value="">Colori dei singoli tasti</option>${Object.entries(KB_FX).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>
+        <label class="chk" data-fx="casuale"><input type="checkbox" id="kb-fx-rnd"> <span id="kb-fx-rnd-l"></span></label>
+        <label data-fx="colore">Colore <input type="color" id="kb-fx-c1"></label>
+        <label class="chk" data-fx="colore"><input type="checkbox" id="kb-fx-two"> Secondo colore <input type="color" id="kb-fx-c2"></label>
+        <label data-fx="direzione">Verso <select id="kb-fx-dir"><option value="destra">Destra</option><option value="sinistra">Sinistra</option><option value="su">Su</option><option value="giu">Giù</option></select></label>
+        <label data-fx="velocita">Velocità <input type="range" id="kb-fx-vel" min="0" max="100" step="10"></label>
+        <span class="kb-count" data-fx="velocita">I colori dei singoli tasti restano salvati.</span>
+      </div>
       <div class="kb-groups" id="kb-groups">${KB_GROUPS.map(([n], i) => `<button data-g="${i}">${n}</button>`).join("")}<button id="kb-none">Deseleziona</button></div>
       <div class="kb-board" id="kb-board"></div>
       <div class="kb-tools">
-        <span class="kb-count" id="kb-count"></span>
+        <span class="kb-tools" id="kb-pick"><span class="kb-count" id="kb-count"></span>
         <span class="kb-swatches" id="kb-swatches">${KB_COLORS.map((c) => `<button data-c="${c}" style="background:${c}" title="${c === "#000000" ? "Spento" : c}" aria-label="${c === "#000000" ? "Spento" : c}"></button>`).join("")}</span>
         <label>Altro colore <input type="color" id="kb-color" value="#ffffff"></label>
-        <button id="kb-clear" title="L'app smette di mandare un colore a questi tasti">Togli il colore</button>
+        <button id="kb-clear" title="L'app smette di mandare un colore a questi tasti">Togli il colore</button></span>
         <label>Luminosità <input type="range" id="kb-lum" min="0" max="100" step="5"> <span id="kb-lum-v"></span></label>
         <button id="kb-undo">Annulla</button>
       </div>
       <div class="prof-msg" id="kb-msg"></div>
       <p class="help">Clicca un tasto, oppure trascina un riquadro o usa i bottoni qui sopra per prenderne più di uno (Ctrl + clic aggiunge o toglie), poi scegli il colore.
         I tasti tratteggiati non sono impostati: la tastiera non permette di leggere i suoi colori, quindi l'app non li conosce e non li tocca.
-        Ogni modifica va subito sulla tastiera e si salva da sola. </p>
+        Ogni modifica va subito sulla tastiera e si salva da sola nel profilo scelto: non serve un tasto Salva. </p>
       <details class="gp-adv"><summary>Avanzate</summary>
         <div class="row-btns"><label>Schema dei tasti <select id="kb-schema"><option value="">Automatico</option><option value="it">Italiano</option><option value="uk">Inglese UK (Invio alto)</option><option value="us">Inglese US (Invio largo)</option></select></label></div>
         <div class="row-btns" style="margin-top:10px" id="kb-asus-row" hidden><button id="kb-asus-on">Riaccendi il servizio luci di ASUS</button></div>
-        <div class="row-btns" style="margin-top:10px"><label>Colore all'accensione <input type="color" id="kb-boot-c" value="#ffffff"></label><button id="kb-boot">Salva nella tastiera</button></div>
+        <div class="row-btns" style="margin-top:10px"><label>Colore all'accensione <input type="color" id="kb-boot-c" value="#ffffff"></label><button id="kb-boot">Salva colore di accensione</button></div>
         <p class="help">È il colore unico che la tastiera mostra da sola finché l'app non è partita. Viene scritto nella sua memoria e
           <b>sostituisce l'effetto salvato lì</b> da Armoury Crate; i colori dei singoli tasti restano salvati nell'app.</p>
       </details>
@@ -165,6 +177,20 @@ async function initKeyboard() {
     const last = kbUndo.pop(); if (!last) return;
     Object.assign(kbProf(), last); kbCommit();
   });
+  $("kb-fx").addEventListener("change", (e) => {
+    const p = kbProf(), tipo = e.target.value;
+    p.effetto = tipo ? { colore: "#ffffff", colore2: "", casuale: false, velocita: 50, direzione: "destra", ...p.effetto, tipo } : null;
+    kbUndo = []; kbCommit();
+  });
+  $("kb-fx-row").addEventListener("input", (e) => {
+    const f = kbProf().effetto; if (!f || e.target.id === "kb-fx") return;
+    f.casuale = $("kb-fx-rnd").checked;
+    f.colore = $("kb-fx-c1").value;
+    f.colore2 = $("kb-fx-two").checked ? $("kb-fx-c2").value : "";
+    f.direzione = $("kb-fx-dir").value;
+    f.velocita = +$("kb-fx-vel").value;
+    renderKbFx(); kbSave();
+  });
   $("kb-schema").addEventListener("change", (e) => {
     kbCfg.schema = e.target.value;
     kbSel.clear(); kbCommit();
@@ -202,7 +228,7 @@ async function kbImport(first) {
   catch (e) { if (!first) kbSay(String(e), false); return; }
   const old = kbCfg.profili.find((p) => p.nome === nome);
   if (first) kbCfg.profili = [];
-  if (old) old.tasti = tasti; else kbCfg.profili.push({ nome, luminosita: 100, tasti });
+  if (old) { old.tasti = tasti; old.effetto = null; } else kbCfg.profili.push({ nome, luminosita: 100, tasti, effetto: null });
   kbCfg.attivo = nome; kbUndo = [];
   if (first) renderKb(); else kbCommit();
   kbSay(`Colori di ${Object.keys(tasti).length} tasti presi dall'ultimo effetto di Aura Creator.`, true);
@@ -227,6 +253,7 @@ function kbRename() {
 let kbTimer = null, kbReading = false;
 async function kbRefresh() {
   clearTimeout(kbTimer);
+  luciRefresh();
   if (kbReading || !$("sec-kb")) return;
   kbReading = true;
   const [st, cfg] = await Promise.all([
@@ -283,7 +310,27 @@ function renderKb() {
   $("kb-schema").value = kbCfg.schema ?? "";
   $("kb-lum").value = p.luminosita;
   renderKbStatus();
+  renderKbFx();
   paintKb();
+}
+/** Mostra solo le regolazioni che l'effetto scelto usa davvero. */
+function renderKbFx() {
+  const f = kbProf().effetto, tipo = f?.tipo ?? "", gradient = tipo === "onda" || tipo === "increspatura";
+  const show = { velocita: !!f, casuale: !!f && tipo !== "ciclo", colore: !!f && tipo !== "ciclo" && !f.casuale, direzione: tipo === "onda" };
+  $("kb-fx-row").querySelectorAll("[data-fx]").forEach((el) => (el.hidden = !show[el.dataset.fx]));
+  $("kb-fx").value = tipo;
+  $("kb-fx-rnd-l").textContent = gradient ? "Arcobaleno" : "Colori casuali";
+  if (f) {
+    $("kb-fx-rnd").checked = f.casuale;
+    $("kb-fx-c1").value = f.colore;
+    $("kb-fx-two").checked = !!f.colore2;
+    if (f.colore2) $("kb-fx-c2").value = f.colore2;
+    $("kb-fx-c2").disabled = !f.colore2;
+    $("kb-fx-dir").value = f.direzione;
+    $("kb-fx-vel").value = f.velocita;
+  }
+  // Con un effetto attivo lo schema dei tasti non serve: resta visibile ma fermo.
+  for (const id of ["kb-groups", "kb-board", "kb-pick"]) { $(id).inert = !!f; $(id).classList.toggle("kb-off", !!f); }
 }
 /** Aggiorna colori e selezione senza ricreare i tasti. */
 function paintKb() {

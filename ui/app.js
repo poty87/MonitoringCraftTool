@@ -987,7 +987,7 @@ const REG_TABS = [
   { id: "oc", label: "Overclock GPU", sections: ["sec-gp", "sec-vf", "sec-gpu"] },
   { id: "cool", label: "Raffreddamento", sections: ["sec-fans"] },
   { id: "ia", label: "IA locale", sections: ["sec-modes", "sec-forget"] },
-  { id: "kb", label: "Tastiera", sections: ["sec-kb"] },
+  { id: "kb", label: "Luci", sections: ["sec-kb", "sec-mouse", "sec-board"] },
 ];
 let regTab = localStorage.getItem("mct-reg-tab") || "oc";
 // Divide la pagina in schede: ogni scheda mostra solo le sue sezioni, nell'ordine indicato.
@@ -1127,7 +1127,7 @@ function renderProfiles() {
       <div class="help" id="vf-info"></div>
       <p class="help">Il grafico confronta la curva attiva nel driver con quella di un profilo: i tuoi profili, la curva di fabbrica o quelli trovati in Afterburner.</p>
     </section>
-    ${kbSection()}`;
+    ${kbSection()}${luciSection()}`;
   buildRegTabs();
   const say = (id, t, ok) => { const m = $(id); m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; };
   view.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", async () => {
@@ -1177,6 +1177,7 @@ function renderProfiles() {
   initGpuProfiles();
   initForget();
   initKeyboard();
+  initLuci();
 }
 
 // ------------------------------------------------------------------ profili GPU
@@ -1895,6 +1896,7 @@ $("upd-badge").addEventListener("click", () => setTab("settings"));
   api.listen("profiles", (ev) => { profState = ev.payload; updateProfiles(); });
   api.listen("modes", (ev) => { modeState = ev.payload; updateProfiles(); });
   api.listen("gpu-profiles", (ev) => { gpCfg = ev.payload; renderGpuProfiles(); });
+  api.listen("luci", (ev) => luciLoaded(ev.payload));
   api.listen("keyboard", (ev) => kbLoaded(ev.payload));
   api.listen("fans", (ev) => { fanCfg = ev.payload; renderFanButtons(); });
 })();

@@ -13,10 +13,12 @@
 pub mod aura;
 pub mod fans;
 pub mod gpupower;
+pub mod hid;
 pub mod history;
 pub mod keyboard;
 pub mod localai;
 pub mod logger;
+pub mod luci;
 pub mod memchat;
 pub mod nvapi;
 pub mod sources;
