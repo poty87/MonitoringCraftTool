@@ -74,6 +74,8 @@ impl Default for BoardConfig {
 pub struct LuciConfig {
     pub mouse: MouseConfig,
     pub scheda: BoardConfig,
+    /// La applica l'attivita' con privilegi, non questo modulo.
+    pub ram: crate::ram::RamConfig,
 }
 
 // ----- mouse

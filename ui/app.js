@@ -937,7 +937,7 @@ function renderSettings() {
     <section class="card"><div class="card-head"><h2>Aggiornamenti</h2></div><div id="upd-box"></div></section>
     <section class="card"><div class="card-head"><h2>Backup delle impostazioni</h2></div>
       <p class="help">Ogni backup contiene tutto: dashboard con sensori, colori e allarmi, registrazione, tema, profili della GPU,
-        profili delle ventole, luci di tastiera, mouse e PC, modalità gioco/IA con il modello scelto. Ogni 10 minuti, se qualcosa è cambiato, l'app tiene
+        profili delle ventole, luci di tastiera, mouse, PC e RAM, modalità gioco/IA con il modello scelto. Ogni 10 minuti, se qualcosa è cambiato, l'app tiene
         una copia (le ultime 5). Puoi ripristinarne una, oppure esportare tutto su file e importarlo su un altro PC.
         <b>Prima di formattare</b> esporta su file e copialo su una chiavetta o su un altro disco: le copie automatiche stanno sul disco del PC.
         Dopo un ripristino il profilo GPU attivo si riapplica con un clic sul suo bottone in Regolazioni.
@@ -991,7 +991,7 @@ const REG_TABS = [
   { id: "oc", label: "Overclock GPU", sections: ["sec-gp", "sec-vf", "sec-gpu"] },
   { id: "cool", label: "Raffreddamento", sections: ["sec-fans"] },
   { id: "ia", label: "IA locale", sections: ["sec-modes", "sec-forget"] },
-  { id: "kb", label: "Luci", sections: ["sec-kb", "sec-mouse", "sec-board"] },
+  { id: "kb", label: "Luci", sections: ["sec-kb", "sec-mouse", "sec-board", "sec-ram"] },
 ];
 let regTab = localStorage.getItem("mct-reg-tab") || "oc";
 // Divide la pagina in schede: ogni scheda mostra solo le sue sezioni, nell'ordine indicato.
@@ -1727,7 +1727,7 @@ function renderIaPick() {
 async function restoreFiles(text) {
   const done = await api.invoke("backup_restore_files", { json: text });
   gpCfg = await api.invoke("gpu_profiles_get").catch(() => gpCfg);
-  const names = { "gpu-profili.json": "profili GPU", "ventole.json": "ventole", "tastiera.json": "tastiera", "luci.json": "luci di mouse e PC", "profili.json": "modalità e IA locale" };
+  const names = { "gpu-profili.json": "profili GPU", "ventole.json": "ventole", "tastiera.json": "tastiera", "luci.json": "luci di mouse, PC e RAM", "profili.json": "modalità e IA locale" };
   return done.length ? `, ${done.map((f) => names[f] ?? f).join(", ")}` : "";
 }
 async function loadBackups() {

@@ -7,6 +7,7 @@ mod keyboard;
 mod lhm;
 mod luci;
 mod profiles;
+mod ram;
 mod settings;
 mod update;
 
@@ -237,6 +238,7 @@ fn backup_restore_files(json: String, state: tauri::State<'_, AppState>, app: ta
     if done.iter().any(|f| f == "luci.json") {
         let c = luci::load();
         let _ = luci::send(mct_core::luci::Cmd::Config(c.clone()));
+        let _ = ram::update(c.ram.clone());
         let _ = app.emit("luci", &c);
     }
     if done.iter().any(|f| f == "gpu-profili.json") {
@@ -872,6 +874,9 @@ fn main() {
     if std::env::args().any(|a| a == "--gpu-apply") {
         std::process::exit(gpuprof::run_elevated());
     }
+    if std::env::args().any(|a| a == "--ram-apply") {
+        std::process::exit(ram::run_elevated());
+    }
     // Attivita' pianificate GpuFissa/GpuAuto: lancia profili.ps1 senza finestra ed esce subito
     // (la sorveglianza di GpuFissa resta nello script e non deve vedere questo processo).
     if let Some(i) = std::env::args().position(|a| a == "--gpu-task") {
@@ -923,6 +928,7 @@ fn main() {
 
             keyboard::start();
             luci::start();
+            ram::start(luci::load().ram);
             let monitor = Monitor::new();
             let info = monitor.system_info();
             let engine = Arc::new(Mutex::new(Engine {
@@ -1174,7 +1180,9 @@ fn main() {
             keyboard::keyboard_boot_color,
             luci::luci_get,
             luci::luci_save,
-            luci::luci_status
+            luci::luci_status,
+            ram::ram_status,
+            ram::ram_activate
         ])
         .build(tauri::generate_context!())
         .expect("errore all'avvio di MonitoringCraftTool");
