@@ -959,6 +959,14 @@ fn main() {
             let info_thread = info.clone();
             app.manage(AppState { settings, engine: engine.clone(), interval_ms: interval_ms.clone(), info, log_dir });
 
+            let backup_handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(settings::BACKUP_EVERY);
+                if let Err(e) = backup_handle.state::<AppState>().settings.backup_if_changed() {
+                    eprintln!("Backup periodico: {e}");
+                }
+            });
+
             let handle = app.handle().clone();
             // LHM all'avvio: se non risponde si prova ad accenderlo, fino a 3 volte a 20 s di distanza
             // (dopo un riavvio del PC il sistema puo' essere ancora lento).
