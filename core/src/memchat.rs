@@ -1,13 +1,11 @@
-//! "Dimentica chat": elenca le chat salvate in Supermemory (Hermes, Claude, ricordi salvati)
-//! e cancella quelle scelte. Cancellando i documenti di una chat Supermemory dimentica anche
-//! i ricordi estratti da li' (forgetReason "source_document_deleted").
-//! Porta di dimentica_chat.py di local-llm.
+//! "Dimentica chat": elenca le chat salvate in Hindsight (Claude, Hermes), le cerca per significato
+//! e cancella quelle scelte. Cancellando il documento di una chat Hindsight cancella anche i
+//! ricordi estratti da li'.
 
-use crate::localai::{port_open, SUPERMEMORY_PORT};
+use crate::localai::{hindsight_busy, hindsight_up, HINDSIGHT_BANK, HINDSIGHT_PORT};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::HashSet;
 use std::time::Duration;
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -19,60 +17,58 @@ pub struct Chat {
     pub primo: String,
     pub testo: String,
     pub ids: Vec<String>,
-    pub ricordi: usize,
-    pub in_lavorazione: bool,
+    pub ricordi: u64,
 }
 
 #[derive(Serialize, Debug, Default)]
 pub struct Esito {
     pub cancellati: usize,
-    pub occupati: usize,
+    /// Lavori che Hindsight ha ancora in coda o in corso dopo la cancellazione.
+    pub lavori: u64,
     pub errori: Vec<String>,
 }
 
-fn key_file() -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
-    home.join(".supermemory").join("api-key")
+/// Ricordo trovato da una ricerca, con il documento da cui viene.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Trovato {
+    pub id: String,
+    pub testo: String,
 }
 
 struct Client {
-    key: String,
     agent: ureq::Agent,
 }
 
 impl Client {
     fn new() -> Result<Self, String> {
-        let key = std::fs::read_to_string(key_file())
-            .map(|k| k.trim().to_string())
-            .ok()
-            .filter(|k| !k.is_empty())
-            .ok_or_else(|| format!("Manca la chiave di Supermemory ({}).", key_file().display()))?;
-        if !port_open(SUPERMEMORY_PORT) {
-            return Err("Supermemory è spento: avvialo (bottone qui sotto o modalità IA) e riprova.".into());
+        if !hindsight_up() {
+            return Err("Hindsight è spento o non ancora pronto: avvialo (bottone qui sotto o modalità IA) e riprova.".into());
         }
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(60)))
             .http_status_as_error(false)
             .build()
             .into();
-        Ok(Self { key, agent })
+        Ok(Self { agent })
     }
 
-    /// Risposta JSON e stato HTTP.
+    /// Risposta JSON e stato HTTP; `path` e' relativo alla banca dei ricordi.
     fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
-        let url = format!("http://127.0.0.1:{SUPERMEMORY_PORT}{path}");
-        let auth = format!("Bearer {}", self.key);
+        let url = format!("http://127.0.0.1:{HINDSIGHT_PORT}{HINDSIGHT_BANK}{path}");
         let res = match (method, body) {
-            ("POST", Some(b)) => self.agent.post(&url).header("Authorization", &auth).content_type("application/json").send(b.to_string()),
-            ("DELETE", _) => self.agent.delete(&url).header("Authorization", &auth).call(),
-            _ => self.agent.get(&url).header("Authorization", &auth).call(),
+            ("POST", Some(b)) => self.agent.post(&url).content_type("application/json").send(b.to_string()),
+            ("DELETE", _) => self.agent.delete(&url).call(),
+            _ => self.agent.get(&url).call(),
         };
-        let mut r = res.map_err(|e| format!("Supermemory non risponde ({method} {path}): {e}"))?;
+        let mut r = res.map_err(|e| format!("Hindsight non risponde ({method} {path}): {e}"))?;
         let status = r.status().as_u16();
-        let txt = r.body_mut().read_to_string().unwrap_or_default();
-        if status == 401 || status == 403 {
-            return Err(format!("Supermemory ha rifiutato la chiave ({}).", key_file().display()));
-        }
+        // Una chat lunga supera il limite predefinito di 10 MB di ureq.
+        let txt = r
+            .body_mut()
+            .with_config()
+            .limit(200 * 1024 * 1024)
+            .read_to_string()
+            .map_err(|e| format!("Risposta di Hindsight non leggibile ({method} {path}): {e}"))?;
         Ok((status, serde_json::from_str(&txt).unwrap_or(Value::String(txt))))
     }
 
@@ -84,142 +80,187 @@ impl Client {
         }
         Ok(v)
     }
-}
 
-/// Prima domanda dell'utente nel testo salvato (formati di Hermes e di Claude).
-fn prima_domanda(t: &str) -> String {
-    for (a, b) in [("[role: user]", "[user:end]"), ("<|start|>user<|message|>", "<|end|>")] {
-        if let Some(i) = t.find(a) {
-            let rest = &t[i + a.len()..];
-            let end = rest.find(b).unwrap_or(rest.len());
-            return rest[..end].trim().to_string();
-        }
-    }
-    t.to_string()
-}
-
-/// Testo leggibile: toglie i marcatori dei turni.
-fn pulisci(t: &str) -> String {
-    let mut s = t.replace("<|turn_start|>", "").replace("<|end|>", "");
-    while let Some(i) = s.find("<|start|>") {
-        let rest = &s[i + 9..];
-        match rest.find("<|message|>") {
-            Some(j) if j < 30 => {
-                let ruolo = rest[..j].to_string();
-                s.replace_range(i..i + 9 + j + 11, &format!("[{ruolo}] "));
+    /// Tutti i documenti della banca (senza testo), una pagina alla volta.
+    fn documents(&self) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        let mut path = "/documents?limit=1000".to_string();
+        loop {
+            let v = self.ok("GET", &path, None)?;
+            out.extend(v.get("items").and_then(|d| d.as_array()).cloned().unwrap_or_default());
+            match v.get("next_cursor").and_then(|c| c.as_str()) {
+                Some(c) => path = format!("/documents?limit=1000&cursor={}", encode(c)),
+                None => return Ok(out),
             }
-            _ => break,
         }
     }
-    s
+}
+
+/// Codifica un pezzo di URL: gli id dei documenti possono contenere ':' '/' '?' '#'.
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(|x| x.as_str()).unwrap_or("")
 }
 
+/// Valore di un'etichetta "nome:valore" del documento.
+fn tag<'a>(d: &'a Value, nome: &str) -> &'a str {
+    d.get("tags")
+        .and_then(|t| t.as_array())
+        .and_then(|t| t.iter().filter_map(|x| x.as_str()).find_map(|x| x.strip_prefix(nome)?.strip_prefix(':')))
+        .unwrap_or("")
+}
+
+/// Testo di un messaggio: una stringa oppure una lista di blocchi {"text": ...}.
+fn testo_di(content: &Value) -> String {
+    match content {
+        Value::String(t) => t.clone(),
+        Value::Array(a) => a.iter().filter_map(|b| b.as_str().or_else(|| b.get("text")?.as_str())).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Una chat e' salvata come un messaggio JSON per riga (role, content, timestamp).
+/// Ritorna testo leggibile, prima domanda e ora dell'ultimo messaggio; None se il formato e' un altro.
+fn leggi_chat(testo: &str) -> Option<(String, String, String)> {
+    let (mut out, mut primo, mut ultimo) = (Vec::new(), String::new(), String::new());
+    for riga in testo.lines().filter(|r| !r.trim().is_empty()) {
+        let m: Value = serde_json::from_str(riga).ok()?;
+        let ruolo = m.get("role")?.as_str()?;
+        if s(&m, "timestamp") > ultimo.as_str() {
+            ultimo = s(&m, "timestamp").to_string();
+        }
+        let t = testo_di(m.get("content")?);
+        let t = t.trim();
+        // La prima riga e' solo il riferimento alla sessione.
+        if t.is_empty() || t.starts_with("REF-ID:") {
+            continue;
+        }
+        if primo.is_empty() && ruolo == "user" {
+            primo = t.to_string();
+        }
+        out.push(format!("[{ruolo}] {t}"));
+    }
+    (!out.is_empty()).then(|| (out.join("\n\n"), primo, ultimo))
+}
+
+/// Programma da cui viene la chat, con il progetto se ne ha uno.
+fn provenienza(d: &Value) -> String {
+    let meta = d.get("document_metadata").unwrap_or(&Value::Null);
+    let da = [s(meta, "harness"), tag(d, "harness"), tag(d, "fonte")].into_iter().find(|x| !x.is_empty()).unwrap_or("");
+    let nome = match da.to_lowercase().as_str() {
+        "" => return "Ricordo salvato".into(),
+        x if x.starts_with("claude") => "Claude".to_string(),
+        x if x.starts_with("hermes") => "Hermes".to_string(),
+        _ => da.to_string(),
+    };
+    let progetto = tag(d, "progetto");
+    if progetto.is_empty() || progetto.starts_with("scratch-") { nome } else { format!("{nome} ({progetto})") }
+}
+
+/// Compone la riga dell'elenco da un documento completo di testo.
+fn chat(id: &str, d: &Value) -> Chat {
+    let testo = s(d, "original_text");
+    let (testo, primo, ultimo) = leggi_chat(testo).unwrap_or_else(|| (testo.to_string(), testo.to_string(), String::new()));
+    let evento = d.get("retain_params").map_or("", |r| s(r, "event_date"));
+    // updated_at e' quando Hindsight ha riletto la chat, non quando e' avvenuta: vale solo come ripiego.
+    let quando = [ultimo.as_str(), evento, s(d, "updated_at"), s(d, "created_at")].into_iter().find(|x| !x.is_empty()).unwrap_or("");
+    Chat {
+        key: format!("doc:{id}"),
+        da: provenienza(d),
+        quando: quando.chars().take(16).collect::<String>().replace('T', " "),
+        primo: primo.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect(),
+        testo: testo.chars().take(20000).collect(),
+        ids: vec![id.to_string()],
+        ricordi: d.get("memory_unit_count").and_then(|n| n.as_u64()).unwrap_or(0),
+    }
+}
+
 /// Le chat salvate, dalla piu' recente.
 pub fn list() -> Result<Vec<Chat>, String> {
     let c = Client::new()?;
-    let lista = c.ok("POST", "/v3/documents/list", Some(&json!({ "limit": 500 })))?;
-    let docs = lista
-        .get("memories")
-        .filter(|m| m.as_array().is_some_and(|a| !a.is_empty()))
-        .or_else(|| lista.get("documents"))
-        .and_then(|d| d.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let mut gruppi: HashMap<String, (Chat, Vec<(String, String)>, String)> = HashMap::new();
-    for d in docs {
-        let id = s(&d, "id").to_string();
-        if id.is_empty() {
+    let mut out = Vec::new();
+    for d in c.documents()? {
+        let id = s(&d, "id");
+        // Le note dei progetti importate non sono chat.
+        if id.is_empty() || tag(&d, "fonte") == "nota" {
             continue;
         }
-        let meta = d.get("metadata").cloned().unwrap_or(Value::Null);
-        if s(&meta, "fonte") == "claude-code-memory" {
-            continue; // note dei progetti importate: non sono chat
-        }
-        let pieno = c.ok("GET", &format!("/v3/documents/{id}"), None).unwrap_or_else(|_| d.clone());
-        let tipo = meta.get("type").and_then(|t| t.as_str());
-        let (da, key) = match tipo {
-            Some("session_turn") => {
-                let prog = s(&meta, "project");
-                let da = if prog.is_empty() || prog.starts_with("scratch-") { "Claude".to_string() } else { format!("Claude ({prog})") };
-                let cid = Some(s(&pieno, "customId")).filter(|x| !x.is_empty()).unwrap_or(&id);
-                (da, format!("claude:{cid}"))
-            }
-            Some("conversation") => {
-                let sid = Some(s(&meta, "session_id")).filter(|x| !x.is_empty()).unwrap_or(&id);
-                ("Hermes".to_string(), format!("hermes:{sid}"))
-            }
-            None | Some("explicit_memory") => ("Ricordo salvato".to_string(), format!("doc:{id}")),
-            Some(t) => (t.to_string(), format!("doc:{id}")),
-        };
-        let quando: String = [s(&meta, "timestamp"), s(&pieno, "updatedAt"), s(&pieno, "createdAt"), s(&d, "updatedAt")]
-            .into_iter()
-            .find(|x| !x.is_empty())
-            .unwrap_or("")
-            .chars()
-            .take(16)
-            .collect::<String>()
-            .replace('T', " ");
-        let content = s(&pieno, "content").to_string();
-        let status = s(&pieno, "status").to_string();
-        let ricordi = pieno.get("memories").and_then(|m| m.as_array()).map_or(0, |a| a.len());
-        let g = gruppi.entry(key.clone()).or_insert_with(|| (Chat { key, da, ..Default::default() }, vec![], "9999".into()));
-        g.0.ids.push(id);
-        g.0.ricordi += ricordi;
-        if !status.is_empty() && status != "done" && status != "failed" {
-            g.0.in_lavorazione = true;
-        }
-        if quando > g.0.quando {
-            g.0.quando = quando.clone();
-        }
-        if quando < g.2 {
-            g.2 = quando.clone();
-            g.0.primo = prima_domanda(&content);
-        }
-        g.1.push((quando, content));
+        let pieno = c.ok("GET", &format!("/documents/{}", encode(id)), None).unwrap_or_else(|_| d.clone());
+        out.push(chat(id, &pieno));
     }
-    let mut out: Vec<Chat> = gruppi
-        .into_values()
-        .map(|(mut ch, mut testi, _)| {
-            testi.sort();
-            let t = testi.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n");
-            ch.testo = pulisci(&t).chars().take(20000).collect();
-            ch.primo = ch.primo.split_whitespace().collect::<Vec<_>>().join(" ");
-            ch
-        })
-        .collect();
     out.sort_by(|a, b| b.quando.cmp(&a.quando));
     Ok(out)
 }
 
-/// Cancella i documenti indicati. 404 = gia' cancellato; 409 = ancora in lavorazione.
+/// Cerca nei ricordi per significato; i risultati sono in ordine di pertinenza.
+pub fn search(query: &str) -> Result<Vec<Trovato>, String> {
+    let v = Client::new()?.ok("POST", "/memories/recall", Some(&json!({ "query": query })))?;
+    Ok(trovati(&v))
+}
+
+/// Un ricordo per documento, il piu' pertinente. Le osservazioni riassumono piu' chat e non hanno un documento.
+fn trovati(v: &Value) -> Vec<Trovato> {
+    let mut visti = HashSet::new();
+    let mut out = Vec::new();
+    for r in v.get("results").and_then(|r| r.as_array()).into_iter().flatten() {
+        let id = s(r, "document_id");
+        if !id.is_empty() && visti.insert(id) {
+            out.push(Trovato { id: id.to_string(), testo: s(r, "text").to_string() });
+        }
+    }
+    out
+}
+
+/// Cancella i documenti indicati. 404 = gia' cancellato.
 pub fn forget(ids: &[String]) -> Result<Esito, String> {
     let c = Client::new()?;
     let mut e = Esito::default();
-    for id in ids {
-        if id.is_empty() || id.contains(['/', '?', '#']) {
-            continue;
-        }
-        match c.call("DELETE", &format!("/v3/documents/{id}"), None) {
+    // Vuoto, "." e ".." porterebbero la cancellazione su un indirizzo diverso dal documento.
+    for id in ids.iter().filter(|id| !["", ".", ".."].contains(&id.trim())) {
+        match c.call("DELETE", &format!("/documents/{}", encode(id)), None) {
             Ok((st, _)) if st < 300 || st == 404 => e.cancellati += 1,
-            Ok((409, _)) => e.occupati += 1,
             Ok((st, v)) => e.errori.push(format!("{id}: HTTP {st} {}", v.to_string().chars().take(200).collect::<String>())),
             Err(err) => e.errori.push(err),
         }
     }
+    e.lavori = hindsight_busy().unwrap_or(0);
     Ok(e)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn testo() {
-        assert_eq!(prima_domanda("x [role: user] ciao come va [user:end] y"), "ciao come va");
-        assert_eq!(prima_domanda("<|start|>user<|message|>domanda<|end|>"), "domanda");
-        assert_eq!(pulisci("<|turn_start|><|start|>user<|message|>ciao<|end|>"), "[user] ciao");
+    fn chat_di_claude() {
+        let testo = [
+            r#"{"role":"system","content":"REF-ID: conversation:abc","timestamp":"2026-12-02T13:17:20Z"}"#,
+            r#"{"role":"user","content":"Rivedi il\n piano","timestamp":"2026-12-02T13:17:21Z"}"#,
+            r#"{"role":"assistant","content":[{"type":"text","text":"Fatto"}],"timestamp":"2026-12-03T08:05:00Z"}"#,
+        ]
+        .join("\n");
+        let d = json!({"original_text": testo, "updated_at": "2026-12-27T16:31:13Z", "memory_unit_count": 78,
+            "tags": ["fonte:claude-code", "progetto:PCA"], "document_metadata": {"harness": "claude-code"}});
+        let c = chat("conversation:abc", &d);
+        assert_eq!((c.da.as_str(), c.quando.as_str(), c.primo.as_str(), c.ricordi), ("Claude (PCA)", "2026-12-03 08:05", "Rivedi il piano", 78));
+        assert_eq!(c.testo, "[user] Rivedi il\n piano\n\n[assistant] Fatto");
+    }
+
+    #[test]
+    fn documento_di_solo_testo() {
+        let c = chat("x", &json!({"original_text": "Uso una 3090", "retain_params": {"event_date": "2026-12-09T09:12:00Z"}, "updated_at": "2026-12-27T16:31:13Z"}));
+        assert_eq!((c.da.as_str(), c.quando.as_str(), c.primo.as_str()), ("Ricordo salvato", "2026-12-09 09:12", "Uso una 3090"));
+    }
+
+    #[test]
+    fn id_e_ricerca() {
+        assert_eq!(encode("nota:a/b?c#d"), "nota%3Aa%2Fb%3Fc%23d");
+        let v = json!({"results": [{"text": "riassunto"}, {"text": "uno", "document_id": "a"}, {"text": "due", "document_id": "a"}]});
+        assert_eq!(trovati(&v), vec![Trovato { id: "a".into(), testo: "uno".into() }]);
     }
 }

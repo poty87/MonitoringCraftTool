@@ -1,8 +1,8 @@
-//! IA locale: Unsloth Studio (modelli GGUF serviti da llama.cpp o da Strata) e Supermemory.
+//! IA locale: Unsloth Studio (modelli GGUF serviti da llama.cpp o da Strata) e Hindsight.
 //!
 //! Sostituisce gli script delle modalita' (local_llm.py, modalita-ai.ps1, modalita-gioco.ps1):
 //! elenca i modelli installati in Studio, carica quello scelto con le impostazioni salvate
-//! nell'ingranaggio del modello, scarica il modello, controlla se Supermemory sta ancora
+//! nell'ingranaggio del modello, scarica il modello, controlla se Hindsight sta ancora
 //! elaborando documenti e chiude i processi avviati per l'IA.
 
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub const STUDIO_PORT: u16 = 8888;
-pub const SUPERMEMORY_PORT: u16 = 6767;
+pub const HINDSIGHT_PORT: u16 = 9077;
+/// Banca dei ricordi di Davide nell'API di Hindsight.
+pub const HINDSIGHT_BANK: &str = "/v1/default/banks/davide";
 
 /// Una porta locale e' in ascolto.
 pub fn port_open(port: u16) -> bool {
@@ -712,37 +714,40 @@ pub fn studio_installed() -> bool {
     studio_exe().is_file() || port_open(STUDIO_PORT)
 }
 
-pub fn supermemory_installed() -> bool {
-    home().join(".supermemory").is_dir() || port_open(SUPERMEMORY_PORT)
-}
-
-// ----- Supermemory
+// ----- Hindsight
 
 fn home() -> PathBuf {
     std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default()
 }
 
-/// Documenti di Supermemory ancora in lavorazione (ne' finiti ne' falliti); None se non risponde.
-pub fn supermemory_busy() -> Option<usize> {
-    let key = std::fs::read_to_string(home().join(".supermemory").join("api-key")).ok()?;
-    let a = agent(30);
-    let mut r = a
-        .post(&format!("http://127.0.0.1:{SUPERMEMORY_PORT}/v3/documents/list"))
-        .header("Authorization", &format!("Bearer {}", key.trim()))
-        .content_type("application/json")
-        .send(r#"{"limit":500}"#)
-        .ok()?;
+/// Cartella di Hindsight, con avvia.ps1 e ferma.ps1.
+pub fn hindsight_dir() -> PathBuf {
+    home().join("hindsight")
+}
+
+pub fn hindsight_installed() -> bool {
+    hindsight_dir().is_dir() || hindsight_up()
+}
+
+/// Hindsight e' acceso e pronto: /health risponde 200 (503 se il database non risponde).
+pub fn hindsight_up() -> bool {
+    port_open(HINDSIGHT_PORT)
+        && agent(5).get(&format!("http://127.0.0.1:{HINDSIGHT_PORT}/health")).call().is_ok_and(|r| r.status().as_u16() == 200)
+}
+
+/// Lavori di Hindsight in coda o in corso; None se non risponde.
+pub fn hindsight_busy() -> Option<u64> {
+    let mut r = agent(30).get(&format!("http://127.0.0.1:{HINDSIGHT_PORT}{HINDSIGHT_BANK}/stats")).call().ok()?;
     if r.status().as_u16() >= 400 {
         return None;
     }
     let v: Value = serde_json::from_str(&r.body_mut().read_to_string().ok()?).ok()?;
-    let docs = v.get("memories").filter(|m| m.as_array().is_some_and(|a| !a.is_empty())).or_else(|| v.get("documents"))?;
-    Some(
-        docs.as_array()?
-            .iter()
-            .filter(|d| d.get("status").and_then(|s| s.as_str()).is_some_and(|s| !s.is_empty() && s != "done" && s != "failed"))
-            .count(),
-    )
+    Some(hindsight_jobs(&v))
+}
+
+fn hindsight_jobs(stats: &Value) -> u64 {
+    let n = |k: &str| stats.pointer(&format!("/operations_by_status/{k}")).and_then(|x| x.as_u64()).unwrap_or(0);
+    n("pending") + n("processing")
 }
 
 // ----- processi
@@ -797,6 +802,13 @@ pub fn vram_used_mb() -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lavori_di_hindsight() {
+        assert_eq!(hindsight_jobs(&json!({"operations_by_status": {"pending": 4, "completed": 28, "processing": 3}})), 7);
+        assert_eq!(hindsight_jobs(&json!({"operations_by_status": {"processing": 2}})), 2);
+        assert_eq!(hindsight_jobs(&json!({"bank_id": "davide"})), 0);
+    }
 
     #[test]
     fn match_names() {

@@ -191,7 +191,7 @@
       { path: "unsloth/Inkling-2-Mini-GGUF", nome: "Inkling-2-Mini-GGUF", model_id: "unsloth/Inkling-2-Mini-GGUF", formato: "gguf" },
       { motore: "ollama", path: "llama3.2:3b", nome: "llama3.2:3b", model_id: "llama3.2:3b", formato: "ollama" }],
     preset: [
-      { nome: "qwen4-studio", modello: "unsloth/Qwen4-35B-A3B-GGUF", nota: "Predefinito: Hermes, Supermemory, uso diretto.", opzioni: { gguf_variant: "UD-IQ4_XS", max_seq_length: 131072, cache_type_kv: "q8_0", n_parallel: 2, llama_extra_args: ["--fit-target", "768", "--temp", "0.6"] } },
+      { nome: "qwen4-studio", modello: "unsloth/Qwen4-35B-A3B-GGUF", nota: "Predefinito: Hermes, Hindsight, uso diretto.", opzioni: { gguf_variant: "UD-IQ4_XS", max_seq_length: 131072, cache_type_kv: "q8_0", n_parallel: 2, llama_extra_args: ["--fit-target", "768", "--temp", "0.6"] } },
       { nome: "nemochonk-strata", modello: "nemochonk-ultra", nota: "", opzioni: {}, external: { engine: "strata", port: 8080 } },
       { nome: "gemma31-traduzioni", modello: "unsloth/gemma-4-31B-it-GGUF", nota: "Traduzioni.", opzioni: { gguf_variant: "IQ4_XS", max_seq_length: 16384, cache_type_kv: "f16", n_parallel: 1, llama_extra_args: ["--spec-draft-n-max", "8"] } }] };
   const demoGpu = { attivo: "Profilo 2", profili: [
@@ -232,12 +232,13 @@
         case "backup_read": return JSON.stringify({ "mct-pins": [] });
         case "backup_now": return;
         case "backup_restore_files": return [];
-        case "supermemory_start": return;
-        case "memchat_forget": return { cancellati: a.ids.length, occupati: 0, errori: [] };
+        case "hindsight_start": return;
+        case "memchat_search": return [{ id: "c", testo: "Il piano dei test di PCA va rivisto prima della versione nuova" }];
+        case "memchat_forget": return { cancellati: a.ids.length, lavori: 0, errori: [] };
         case "memchat_list": return [
-          { key: "hermes:1", da: "Hermes", quando: "2026-12-11 16:20", primo: "Mi aiuti a scegliere la quantizzazione per Qwen?", testo: "[user] Mi aiuti a scegliere la quantizzazione per Qwen?\n\n[assistant] Con 24 GB di VRAM puoi usare Q5_K_M…", ids: ["a", "b"], ricordi: 3, in_lavorazione: false },
-          { key: "claude:2", da: "Claude (PCA)", quando: "2026-12-10 22:05", primo: "Rivedi il piano dei test del progetto", testo: "[role: user] Rivedi il piano dei test…", ids: ["c"], ricordi: 1, in_lavorazione: false },
-          { key: "doc:3", da: "Ricordo salvato", quando: "2026-12-09 09:12", primo: "Davide usa una RTX 3090", testo: "Davide usa una RTX 3090", ids: ["d"], ricordi: 1, in_lavorazione: false }];
+          { key: "hermes:1", da: "Hermes", quando: "2026-12-11 16:20", primo: "Mi aiuti a scegliere la quantizzazione per Qwen?", testo: "[user] Mi aiuti a scegliere la quantizzazione per Qwen?\n\n[assistant] Con 24 GB di VRAM puoi usare Q5_K_M…", ids: ["a", "b"], ricordi: 3 },
+          { key: "claude:2", da: "Claude (PCA)", quando: "2026-12-10 22:05", primo: "Rivedi il piano dei test del progetto", testo: "[role: user] Rivedi il piano dei test…", ids: ["c"], ricordi: 1 },
+          { key: "doc:3", da: "Ricordo salvato", quando: "2026-12-09 09:12", primo: "Davide usa una RTX 3090", testo: "Davide usa una RTX 3090", ids: ["d"], ricordi: 1 }];
         case "settings_export": return "C:\\Users\\poty\\Documents\\MonitoringCraftTool\\Backup\\MonitoringCraftTool_dashboard_demo.json";
         case "app_version": return "0.5.0";
         case "autostart_get": return autostart;
@@ -259,7 +260,7 @@
         case "modes_get": return { ...demoModes, running: null };
         case "modes_models": return { ...demoModes, running: null, loaded: demoModes.attiva === "ia" ? [demoModes.ia_modello] : [] };
         case "modes_import": return { ...demoModes, running: null };
-        case "system_caps": return { windows: true, nvidia: true, afterburner: true, studio: true, ollama: true, lmstudio: false, strata: true, supermemory: true };
+        case "system_caps": return { windows: true, nvidia: true, afterburner: true, studio: true, ollama: true, lmstudio: false, strata: true, hindsight: true };
         case "modes_set_ia": {
           const p = demoModes.preset.find((x) => x.nome === a.preset);
           if (p) { demoModes.ia_preset = p.nome; demoModes.ia_motore = p.external ? "strata" : "studio"; demoModes.ia_modello = p.modello; demoModes.ia_opzioni = { ...p.opzioni }; }
@@ -302,7 +303,7 @@
         case "mode_apply":
           demoModes.attiva = a.mode;
           if (a.mode === "gioco") { demoProfile.gpu_locked = false; demoProfile.gpu_mhz = 0; }
-          return a.mode === "gioco" ? "Modalità gioco attiva: modello scaricato, Supermemory chiuso, server di Studio chiuso, GPU di nuovo automatica. VRAM liberata 21.4 GB (ora in uso 0.9 GB)."
+          return a.mode === "gioco" ? "Modalità gioco attiva: Hindsight chiuso, modello scaricato, server di Studio chiuso, GPU di nuovo automatica. VRAM liberata 21.4 GB (ora in uso 0.9 GB)."
             : `${demoModes.ia_modello.split("/").pop()} (${demoModes.ia_preset || "impostazioni di Studio"}) caricato: i modelli locali sono pronti.`;
       }
     },
