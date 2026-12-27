@@ -8,6 +8,9 @@ use crate::effetti::{app_only, own_colors, periods, still, Effect};
 use crate::hid::{packet, parse_hex, scale, Hid, Model, Packet, Rgb};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -412,11 +415,13 @@ struct Slot<T> {
     open: fn() -> Result<Option<(Hid, T)>, String>,
     /// Domanda innocua, per capire se il dispositivo c'e' ancora.
     ping: Packet,
+    /// Quante volte e' stato aperto: nel registro mostra le riaperture.
+    opened: u32,
 }
 
 impl<T> Slot<T> {
     fn new(open: fn() -> Result<Option<(Hid, T)>, String>, ping: Packet) -> Self {
-        Self { dev: None, error: None, open, ping }
+        Self { dev: None, error: None, open, ping, opened: 0 }
     }
 
     /// Restituisce true se il dispositivo e' stato appena aperto.
@@ -432,7 +437,16 @@ impl<T> Slot<T> {
             }
             Err(e) => self.error = Some(e),
         }
+        self.opened += u32::from(self.dev.is_some());
         self.dev.is_some()
+    }
+
+    fn state(&self) -> String {
+        match (&self.dev, &self.error) {
+            (_, Some(e)) => format!("errore: {e}"),
+            (Some(_), None) => format!("collegato, apertura {}", self.opened),
+            (None, None) => "non trovato".into(),
+        }
     }
 
     fn keep(&mut self, changed: bool, packets: impl Fn(&T) -> Vec<Packet>) {
@@ -454,7 +468,59 @@ impl<T> Slot<T> {
     }
 }
 
-pub fn run(rx: Receiver<Cmd>, config: LuciConfig) {
+/// Registro di cio' che cambia (dispositivi, errori, effetti), per capire dopo che cosa e' successo.
+struct Log {
+    file: PathBuf,
+    last: String,
+}
+
+impl Log {
+    const MAX: u64 = 512 * 1024;
+
+    fn write(&mut self, state: String) {
+        if state == self.last {
+            return;
+        }
+        if std::fs::metadata(&self.file).is_ok_and(|m| m.len() > Self::MAX) {
+            let _ = std::fs::rename(&self.file, self.file.with_extension("vecchio.log"));
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.file) {
+            let _ = writeln!(f, "{} {state}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+        }
+        self.last = state;
+    }
+}
+
+/// Effetti in uso, senza i colori: trascinando nel selettore cambierebbero di continuo.
+fn summary(c: &LuciConfig) -> String {
+    let mut out = String::new();
+    if c.mouse.gestito {
+        let _ = write!(out, " mouse={}", c.mouse.effetto);
+    }
+    if c.scheda.gestita {
+        for (id, ch) in &c.scheda.canali {
+            let by = if ch.period().is_some() { "app" } else { "scheda" };
+            let _ = write!(out, " {id}={}/{} colori/{by}", ch.effetto, ch.colori.len().max(1));
+        }
+    }
+    out
+}
+
+/// Attesa fra un fotogramma e l'altro. I colori fermi si rimandano solo a ogni controllo: una
+/// modifica sveglia comunque il ciclo.
+fn frame_time<'a>(effects: impl Iterator<Item = &'a str> + Clone) -> Duration {
+    if effects.clone().all(|e| e == "fisso") {
+        CHECK
+    } else if effects.clone().all(still) {
+        STILL
+    } else {
+        FRAME
+    }
+}
+
+/// `log`: file del registro.
+pub fn run(rx: Receiver<Cmd>, config: LuciConfig, log: PathBuf) {
+    let mut log = Log { file: log, last: String::new() };
     let mut config = config;
     let mut mouse = Slot::new(open_mouse, packet(0, &[0x12, 0x00]));
     let mut board = Slot::new(open_board, packet(REPORT, &[0x82]));
@@ -474,12 +540,15 @@ pub fn run(rx: Receiver<Cmd>, config: LuciConfig) {
         }
         let computed = || config.scheda.canali.values().filter(|c| c.period().is_some());
         let animated = config.scheda.gestita && computed().next().is_some();
-        let frame = if computed().all(|c| still(&c.effetto)) { STILL } else { FRAME };
+        let frame = frame_time(computed().map(|c| c.effetto.as_str()));
         if config.scheda.gestita && (check || board_changed) {
             board.keep(board_changed, |info| board_packets(&config.scheda, info));
         }
         if animated {
             board.frame(|info| board_frame(&config.scheda, info, start.elapsed().as_secs_f64()));
+        }
+        if config.mouse.gestito || config.scheda.gestita {
+            log.write(format!("mouse {}; scheda madre {};{}", mouse.state(), board.state(), summary(&config)));
         }
         // Senza dispositivo non c'e' niente da animare: si aspetta il prossimo controllo.
         let wait = if animated && board.dev.is_some() { frame } else { CHECK };
@@ -499,6 +568,9 @@ pub fn run(rx: Receiver<Cmd>, config: LuciConfig) {
         // Attesa molto piu' lunga del previsto: il PC era in sospensione, le luci vanno rimandate.
         let slept = msg.is_none() && before.elapsed().map_or(true, |t| t > CHECK * 2);
         (mouse_changed, board_changed) = (slept, slept);
+        if slept {
+            log.write("ripresa dopo una pausa: rimando tutto".into());
+        }
         // Trascinando un cursore le configurazioni arrivano a raffica: vale l'ultima.
         while let Some(m) = msg {
             match m {
@@ -542,6 +614,30 @@ mod tests {
         let p = mouse_packets(&c);
         assert_eq!(p.len(), 1);
         assert_eq!((p[0][3], p[0][5], p[0][12]), (3, 3, 1));
+    }
+
+    #[test]
+    fn still_colors_are_sent_rarely() {
+        assert_eq!(frame_time(["fisso", "fisso"].into_iter()), CHECK);
+        assert_eq!(frame_time(["fisso", "temperatura"].into_iter()), STILL);
+        assert_eq!(frame_time(["fisso", "fuoco"].into_iter()), FRAME);
+    }
+
+    #[test]
+    fn log_only_changes() {
+        let file = std::env::temp_dir().join(format!("mct-luci-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut log = Log { file: file.clone(), last: String::new() };
+        for s in ["a", "a", "b"] {
+            log.write(s.into());
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(text.lines().map(|l| &l[20..]).collect::<Vec<_>>(), ["a", "b"]);
+        let mut c = LuciConfig::default();
+        c.scheda.gestita = true;
+        c.scheda.canali.insert("argb1".into(), Channel { colori: vec!["#010101".into(); 5], ..Default::default() });
+        assert_eq!(summary(&c), " argb1=fisso/5 colori/app");
     }
 
     fn table(fissi: u8, rgb: u8, argb: u8) -> [u8; 60] {
