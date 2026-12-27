@@ -91,7 +91,9 @@ function kbLoaded(cfg) {
 
 // ------------------------------------------------------------------ interfaccia
 function kbSection() {
-  return `<section class="card" id="sec-lprof"><div class="card-head"><h2>Profilo delle luci</h2></div>
+  return `<section class="card" id="sec-lprof"><div class="card-head"><h2>Profilo delle luci</h2><span class="spacer"></span>
+      <button class="lights-btn"></button><button class="icon pin" id="lights-pin" title="Metti o togli il pulsante dalla dashboard">☆</button></div>
+      <div class="unavail-note" id="lights-note" hidden>Le luci sono spente: colori ed effetti restano salvati, e le modifiche si vedranno quando le riaccendi.</div>
       <div class="fan-edit-head">
         <label>Profilo <select id="kb-prof"></select></label>
         <button id="kb-new">Nuovo profilo</button><button id="kb-ren">Rinomina</button><button id="kb-del">Elimina</button>
@@ -143,6 +145,8 @@ function kbSection() {
 }
 
 async function initKeyboard() {
+  $("sec-lprof").querySelector(".lights-btn").addEventListener("click", lightsToggle);
+  $("lights-pin").addEventListener("click", () => { togglePin(LIGHTS_PIN); lightsShow(); });
   $("kb-on").addEventListener("change", (e) => { kbCfg.gestita = e.target.checked; kbCommit(); });
   $("kb-auto-on").addEventListener("click", async () => {
     try { await api.invoke("autostart_set", { enabled: true }); } catch (e) { kbSay(String(e), false); }

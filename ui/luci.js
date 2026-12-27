@@ -239,6 +239,7 @@ function renderRam() {
 
 /** Legge configurazione e dispositivi collegati (chiamata mentre la scheda Luci e' aperta). */
 async function luciRefresh() {
+  lightsRefresh();
   luciCfg ??= await api.invoke("luci_get").catch(() => null);
   const before = JSON.stringify(luciStat);
   luciStat = await api.invoke("luci_status").catch((e) => ({ mouse_errore: String(e), scheda_errore: String(e) }));
@@ -327,4 +328,54 @@ async function luciSave() {
     await new Promise((r) => setTimeout(r, 120));
   }
   luciSaving = false;
+}
+
+// ------------------------------------------------------------------ tutte le luci con un pulsante
+// Nella dashboard e' un riquadro come gli altri, con un nome riservato al posto del sensore.
+const LIGHTS_PIN = "@luci";
+const POWER_SVG = `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 1.8v5.4M4.6 3.9a5.4 5.4 0 1 0 6.8 0"/></svg>`;
+let lights = null, lightsBusy = false, lightsError = "";
+
+const lightsPinned = () => pins.some((p) => p.id === LIGHTS_PIN);
+
+function lightsTile(p, i) {
+  const col = tileColor(p, null);
+  return `<div class="tile lights${col ? " tinted" : ""}${colorOpen === i ? " menu-open" : ""}" data-i="${i}" data-id="${LIGHTS_PIN}"${col ? ` style="--tint:${col}"` : ""}>
+    <div class="th"><div class="names"><div class="name">Luci del PC</div><div class="hwname lights-state"></div></div>
+      <div class="acts"><button class="icon t-color" title="Colore del riquadro"><span class="dot"></span></button><button class="icon t-del" title="Togli dalla dashboard">✕</button></div></div>
+    ${colorOpen === i ? colorMenu(p) : ""}
+    <button class="lights-btn"></button></div>`;
+}
+
+function lightsShow() {
+  const off = !!lights?.spente, none = lights && !lights.gestite;
+  document.querySelectorAll(".lights-btn").forEach((b) => {
+    b.innerHTML = `${POWER_SVG}<span>${off ? "Riaccendi" : "Spegni tutto"}</span>`;
+    b.disabled = !lights || lightsBusy || (none && !off);
+    b.classList.toggle("off", off);
+  });
+  document.querySelectorAll(".lights-state").forEach((el) => {
+    el.textContent = lightsError || (off ? "Spente" : none ? "Attivale in Regolazioni > Luci" : lights ? "Accese" : "");
+    el.title = el.textContent;
+  });
+  const note = $("lights-note"), pin = $("lights-pin");
+  if (note) note.hidden = !off;
+  if (pin) { pin.textContent = lightsPinned() ? "★" : "☆"; pin.classList.toggle("on", lightsPinned()); }
+}
+
+function lightsLoaded(state) { lights = state; lightsShow(); }
+
+async function lightsRefresh() {
+  lightsShow();
+  const state = await api.invoke("luci_off_get").catch(() => null);
+  if (state && !lightsBusy) lightsLoaded(state);
+}
+
+async function lightsToggle() {
+  if (lightsBusy || !lights) return;
+  lightsBusy = true; lightsError = ""; lightsShow();
+  try { lights = await api.invoke("luci_off_set", { spente: !lights.spente }); }
+  catch (e) { lightsError = String(e); }
+  lightsBusy = false;
+  lightsShow();
 }

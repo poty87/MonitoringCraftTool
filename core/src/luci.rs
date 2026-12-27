@@ -95,6 +95,19 @@ pub struct LuciConfig {
     pub profili: BTreeMap<String, Scene>,
 }
 
+impl LuciConfig {
+    /// La stessa configurazione a luci spente. Quello che l'app non gestisce resta com'e'.
+    pub fn dark(mut self) -> Self {
+        self.mouse.effetto = "fisso".into();
+        self.mouse.colori = std::array::from_fn(|_| "#000000".into());
+        for ch in self.scheda.canali.values_mut() {
+            *ch = Channel { effetto: "spento".into(), colore: "#000000".into(), ..Default::default() };
+        }
+        self.ram.effetto = "spento".into();
+        self
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Preset {
@@ -614,6 +627,17 @@ mod tests {
         let p = mouse_packets(&c);
         assert_eq!(p.len(), 1);
         assert_eq!((p[0][3], p[0][5], p[0][12]), (3, 3, 1));
+    }
+
+    #[test]
+    fn dark_turns_off_what_is_managed() {
+        let mut c = LuciConfig::default();
+        c.scheda.canali.insert("argb1".into(), Channel { effetto: "fuoco".into(), velocita: 3, ..Default::default() });
+        let d = c.clone().dark();
+        assert_eq!(mouse_packets(&d.mouse).iter().map(|p| (p[3], p[7..10].to_vec())).collect::<Vec<_>>(), [0, 1, 2].map(|z| (z, vec![0; 3])));
+        assert_eq!(d.scheda.canali.len(), 1);
+        assert_eq!((d.scheda.canali["argb1"].effetto.as_str(), d.scheda.canali["argb1"].period()), ("spento", None));
+        assert_eq!((d.ram.effetto.as_str(), d.ram.gestita), ("spento", c.ram.gestita));
     }
 
     #[test]

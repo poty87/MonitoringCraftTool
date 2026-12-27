@@ -232,13 +232,12 @@ fn backup_restore_files(json: String, state: tauri::State<'_, AppState>, app: ta
     }
     if done.iter().any(|f| f == "tastiera.json") {
         let c = keyboard::load();
-        let _ = keyboard::send(mct_core::keyboard::Cmd::Config(c.clone()));
+        let _ = keyboard::apply(c.clone());
         let _ = app.emit("keyboard", &c);
     }
     if done.iter().any(|f| f == "luci.json") {
         let c = luci::load();
-        let _ = luci::send(mct_core::luci::Cmd::Config(c.clone()));
-        let _ = ram::update(c.ram.clone());
+        let _ = luci::apply(c.clone());
         let _ = app.emit("luci", &c);
     }
     if done.iter().any(|f| f == "gpu-profili.json") {
@@ -983,9 +982,10 @@ fn main() {
                 show_main(app.handle());
             }
 
+            luci::load_off();
             keyboard::start();
             luci::start();
-            ram::start(luci::load().ram);
+            ram::start(luci::visible(luci::load()).ram);
             let monitor = Monitor::new();
             let info = monitor.system_info();
             let engine = Arc::new(Mutex::new(Engine {
@@ -1251,6 +1251,8 @@ fn main() {
             luci::luci_get,
             luci::luci_save,
             luci::luci_status,
+            luci::luci_off_get,
+            luci::luci_off_set,
             ram::ram_status,
             ram::ram_activate
         ])

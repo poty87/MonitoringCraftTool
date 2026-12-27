@@ -155,7 +155,7 @@ const sensorsOf = (hwId) => catalog.sensors.filter((s) => s.hw === hwId);
 const hwOfKind = (kind) => catalog.hardware.filter((h) => h.kind === kind && catalog.sensors.some((s) => s.hw === h.id));
 
 function watchedIds() {
-  return new Set([...pins.map((p) => p.id), ...expanded]);
+  return new Set([...pins.map((p) => p.id).filter((id) => id !== LIGHTS_PIN), ...expanded]);
 }
 async function ensureSeries(ids) {
   const missing = ids.filter((id) => !series.has(id));
@@ -469,7 +469,7 @@ view.addEventListener("click", (e) => {
     view.scrollTop = y;
     return;
   }
-  const pinBtn = e.target.closest("button.pin");
+  const pinBtn = e.target.closest("tr.row button.pin");
   const chartBtn = e.target.closest("button.chart-btn");
   if (pinBtn || chartBtn) {
     const id = e.target.closest("tr.row").dataset.id;
@@ -487,7 +487,7 @@ view.addEventListener("click", (e) => {
 function togglePin(id) {
   const i = pins.findIndex((p) => p.id === id);
   if (i >= 0) pins.splice(i, 1);
-  else pins.push({ id, chart: true });
+  else pins.push(id === LIGHTS_PIN ? { id } : { id, chart: true });
   savePins();
   buildNav();
 }
@@ -674,6 +674,7 @@ function renderDashboard() {
       <button class="primary" id="suggest">Aggiungi una selezione consigliata</button></div>`;
   } else {
     html += `<div class="tiles" id="tiles">` + pins.map((p, i) => {
+      if (p.id === LIGHTS_PIN) return lightsTile(p, i);
       const m = metaById.get(p.id), h = m && hwById.get(m.hw);
       const col = tileColor(p, h);
       return `<div class="tile${p.chart ? " wide" : ""}${col ? " tinted" : ""}${colorOpen === i || alarmOpen === i ? " menu-open" : ""}${alarmStatus.get(p.id)?.active ? (alarmStatus.get(p.id).snoozed_until ? " snoozed" : " alarming") : ""}" data-i="${i}" data-id="${esc(p.id)}"${col ? ` style="--tint:${col}"` : ""}>
@@ -686,7 +687,7 @@ function renderDashboard() {
     }).join("") + `</div>`;
   }
   view.innerHTML = html;
-  view.querySelectorAll(".tile").forEach((t) => {
+  view.querySelectorAll(".tile:not(.lights)").forEach((t) => {
     cells.set(t.dataset.id, { big: t.querySelector(".big"), mm: t.querySelector(".mm") });
     const c = t.querySelector("canvas");
     if (c) charts.push({ canvas: c, id: t.dataset.id });
@@ -706,10 +707,12 @@ function renderDashboard() {
 function bindTiles() {
   const tiles = $("tiles");
   if (!tiles) return;
+  if (tiles.querySelector(".lights")) lightsRefresh();
   tiles.addEventListener("click", (e) => {
     const tile = e.target.closest(".tile");
     if (!tile) return;
     const i = Number(tile.dataset.i);
+    if (e.target.closest(".lights-btn")) { lightsToggle(); return; }
     const sw = e.target.closest(".sw");
     if (e.target.closest(".t-color")) { colorOpen = colorOpen === i ? -1 : i; alarmOpen = -1; renderView(); return; }
     if (e.target.closest(".t-alarm")) { alarmOpen = alarmOpen === i ? -1 : i; colorOpen = -1; renderView(); return; }
@@ -1949,6 +1952,7 @@ $("upd-badge").addEventListener("click", () => setTab("settings"));
   api.listen("modes", (ev) => { modeState = ev.payload; updateProfiles(); });
   api.listen("gpu-profiles", (ev) => { gpCfg = ev.payload; renderGpuProfiles(); });
   api.listen("luci", (ev) => luciLoaded(ev.payload));
+  api.listen("luci-spente", (ev) => lightsLoaded(ev.payload));
   api.listen("keyboard", (ev) => kbLoaded(ev.payload));
   api.listen("fans", (ev) => { fanCfg = ev.payload; renderFanButtons(); });
 })();
