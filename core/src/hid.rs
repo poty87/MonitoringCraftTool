@@ -61,6 +61,16 @@ mod imp {
             Ok(None)
         }
 
+        /// Apre il primo dispositivo collegato fra quelli indicati, quando ha una sola interfaccia.
+        pub fn open_any(vid: u16, pids: &[u16]) -> Result<Option<Self>, String> {
+            HidApi::disable_device_discovery();
+            let mut api = HidApi::new().map_err(|e| e.to_string())?;
+            api.reset_devices().map_err(|e| e.to_string())?;
+            api.add_devices(vid, 0).map_err(|e| e.to_string())?;
+            let found = api.device_list().find(|d| pids.contains(&d.product_id()));
+            found.map(|d| d.open_device(&api).map(Hid).map_err(|e| e.to_string())).transpose()
+        }
+
         /// Invia una domanda e restituisce la prima risposta che inizia con `prefix`.
         pub fn ask(&self, question: &Packet, prefix: &[u8]) -> Option<Packet> {
             self.write(question).ok()?;
@@ -109,6 +119,9 @@ mod imp {
 
     impl Hid {
         pub fn open(_models: &'static [Model]) -> Result<Option<(Self, &'static Model)>, String> {
+            Err("Disponibile solo su Windows".into())
+        }
+        pub fn open_any(_vid: u16, _pids: &[u16]) -> Result<Option<Self>, String> {
             Err("Disponibile solo su Windows".into())
         }
         pub fn ask(&self, _question: &Packet, _prefix: &[u8]) -> Option<Packet> {

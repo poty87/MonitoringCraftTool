@@ -308,6 +308,12 @@ struct NetAdapter {
     status: String,
 }
 
+/// Impostazioni di un alimentatore Corsair collegato via USB (None se non c'e').
+#[tauri::command]
+async fn psu_info() -> Result<Option<mct_core::psu::PsuInfo>, String> {
+    tauri::async_runtime::spawn_blocking(mct_core::psu::read).await.map_err(|e| e.to_string())?
+}
+
 /// Elenco delle schede di rete fisiche secondo Windows (Get-NetAdapter -Physical).
 #[tauri::command]
 async fn net_adapters() -> Result<Vec<NetAdapter>, String> {
@@ -1207,6 +1213,7 @@ fn main() {
             autostart_get,
             autostart_set,
             net_adapters,
+            psu_info,
             alarms_set,
             alarm_snooze,
             profiles_state,

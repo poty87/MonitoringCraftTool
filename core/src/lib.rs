@@ -23,6 +23,7 @@ pub mod logger;
 pub mod luci;
 pub mod memchat;
 pub mod nvapi;
+pub mod psu;
 pub mod ram;
 pub mod sources;
 
@@ -36,6 +37,7 @@ pub mod kind {
     pub const GPU: &str = "gpu";
     pub const MEMORY: &str = "memory";
     pub const MOTHERBOARD: &str = "motherboard";
+    pub const PSU: &str = "psu";
     pub const STORAGE: &str = "storage";
     pub const NETWORK: &str = "network";
     pub const LLM: &str = "llm";

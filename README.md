@@ -5,13 +5,13 @@ tutto ciò che oggi richiede Gestione attività, MSI Afterburner e HWiNFO.
 
 [⬇ Download](https://github.com/poty87/MonitoringCraftTool/releases/latest) · [☕ Offrimi un caffè](https://buymeacoffee.com/poty87) · [PayPal](https://paypal.me/poty87)
 
-- **Schede per componente**: CPU, GPU, Memoria, Scheda madre, Archiviazione, Rete, LLM.
+- **Schede per componente**: CPU, GPU, Memoria, Scheda madre, Alimentatore, Archiviazione, Rete, LLM.
   In ogni scheda i sensori sono divisi per categoria: temperature, tensioni, frequenze,
   carico, consumi, correnti, ventole, dati, velocità…, con valore attuale, minimo e massimo.
 - **Dashboard personalizzabile**: premi ☆ accanto a un sensore per aggiungerlo.
   Ogni riquadro può mostrare il grafico (1 min, 5 min, 15 min, 1 ora) e si riordina trascinandolo.
   Senza grafico il riquadro diventa piccolo. I riquadri sono colorati in modo tenue in base al componente
-  (CPU blu, GPU verde, memoria viola, scheda madre arancio, dischi giallo, rete turchese, LLM rosa);
+  (CPU blu, GPU verde, memoria viola, scheda madre arancio, alimentatore lime, dischi giallo, rete turchese, LLM rosa);
   il pallino nel riquadro permette di scegliere un altro colore (18 disponibili) o nessuno.
   I riquadri si riordinano trascinandoli per l'intestazione.
 - **Allarmi**: la campanella di un riquadro imposta una soglia (sopra o sotto un valore, es. VRAM ≥ 80 °C).
@@ -19,6 +19,9 @@ tutto ciò che oggi richiede Gestione attività, MSI Afterburner e HWiNFO.
   rossa nell'app, da cui si può posticipare di 15 minuti o di un'ora. Funziona anche con l'app nella tray.
 - **Rete**: in cima alla scheda le velocità di download e upload di ogni scheda di rete fisica;
   le schede virtuali e di sistema sono raggruppate in fondo.
+- **Alimentatore**: con un Corsair HXi o RMi collegato via USB, tensioni, correnti e watt delle linee +12, +5 e +3,3 V,
+  potenza totale, carico, temperature, ventola, ore di funzionamento e tipo di protezione (single o multi rail).
+  Le letture arrivano da LibreHardwareMonitor: se colleghi il cavo a PC acceso, riavvia l'app.
 - **Grafici storici**: l'app tiene in memoria l'ultima ora di tutti i sensori. Il pulsante
   con la linea accanto a un sensore apre il suo grafico direttamente nella scheda.
 - **Registrazione su file**: scheda *Registrazione* → *Avvia*. Registra sempre tutti i sensori,

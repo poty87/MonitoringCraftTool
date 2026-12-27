@@ -202,6 +202,8 @@ fn hw_kind(hw_id: &str, image: &str, name: &str) -> &'static str {
         kind::STORAGE
     } else if first.contains("nic") || first.contains("network") || img.contains("nic") {
         kind::NETWORK
+    } else if first == "psu" {
+        kind::PSU
     } else if ["lpc", "mainboard", "motherboard", "ec"].iter().any(|k| first == *k || first.starts_with(k)) || img.contains("mainboard") || img.contains("chip") {
         kind::MOTHERBOARD
     } else {
@@ -232,6 +234,47 @@ fn group_to_type(g: &str) -> String {
     t.to_string()
 }
 
+/// Durata di LHM, "[giorni:]ore:minuti:secondi" -> secondi.
+fn parse_timespan(s: &str) -> Option<f64> {
+    let parts = s.trim().split(':').map(|p| p.replace(',', ".").parse::<f64>().ok()).collect::<Option<Vec<_>>>()?;
+    match parts[..] {
+        [h, m, s] => Some(h * 3600.0 + m * 60.0 + s),
+        [d, h, m, s] => Some(d * 86400.0 + h * 3600.0 + m * 60.0 + s),
+        _ => None,
+    }
+}
+
+/// Nomi chiari per i sensori dell'alimentatore: LHM chiama "Case" sia la temperatura sia la ventola.
+fn psu_name<'a>(category: &str, name: &'a str) -> &'a str {
+    match (category, name) {
+        ("Temperature", "VRM") => "Regolatori (VRM)",
+        ("Temperature", "Case") => "Interno alimentatore",
+        ("Fan", _) => "Ventola alimentatore",
+        ("Voltage" | "Current", "Input") => "Ingresso dalla presa",
+        ("Power", "Total watts") => "Potenza totale erogata",
+        ("Power", "Total Output") => "Somma delle tre linee",
+        ("TimeSpan", "Uptime") => "Acceso da",
+        ("TimeSpan", "Total uptime") => "Funzionamento totale",
+        _ => name,
+    }
+}
+
+/// Potenza nominale dal nome del modello: "Corsair HX1000i" -> 1000.
+fn rated_watts(name: &str) -> Option<f64> {
+    name.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).find(|w| (300.0..=2500.0).contains(w))
+}
+
+/// Aggiunge il carico in percentuale della potenza nominale, che LHM non da'.
+fn add_psu_load(c: &mut Collect) {
+    let psus: Vec<_> = c.hardware.iter().filter(|h| h.kind == kind::PSU).map(|h| (h.id.clone(), rated_watts(&h.name))).collect();
+    for (id, rated) in psus {
+        let total = c.readings.iter().find(|r| r.meta.hw == id && r.meta.name == "Potenza totale erogata").map(|r| r.value);
+        if let (Some(w), Some(max)) = (total, rated) {
+            c.add(&id, "Load", "Carico sulla potenza nominale", "%", w / max * 100.0);
+        }
+    }
+}
+
 /// "1,250 V" -> (1.25, "V"); le velocita' vengono convertite in B/s.
 pub fn parse_value(s: &str) -> Option<(f64, String)> {
     let s = s.trim();
@@ -253,20 +296,27 @@ pub fn parse_value(s: &str) -> Option<(f64, String)> {
 
 pub fn parse(root: &Value, c: &mut Collect) {
     walk(root, 0, None, "", c);
+    add_psu_load(c);
 }
 
 fn walk(n: &Value, depth: usize, hw: Option<&str>, group: &str, c: &mut Collect) {
     if is_leaf(n) {
-        let (Some(hw), Some((value, unit))) = (hw, parse_value(text(n, "Value"))) else { return };
-        let name = text(n, "Text");
+        let Some(hw) = hw else { return };
+        let mut name = text(n, "Text");
         let category = match text(n, "Type") {
             "" => group_to_type(group),
             t => t.to_string(),
         };
+        let raw = text(n, "Value");
+        let parsed = if category == "TimeSpan" { parse_timespan(raw).map(|s| (s, "s".into())) } else { parse_value(raw) };
+        let Some((value, unit)) = parsed else { return };
         let id = match n.get("SensorId").and_then(|v| v.as_str()) {
             Some(s) => format!("lhm:{s}"),
             None => format!("{hw}/{}/{}", category.to_lowercase(), slug(name)),
         };
+        if hw.starts_with("lhm:/psu/") {
+            name = psu_name(&category, name);
+        }
         c.add_with_id(id, hw, &category, name, &unit, value);
         return;
     }
@@ -301,6 +351,37 @@ fn walk(n: &Value, depth: usize, hw: Option<&str>, group: &str, c: &mut Collect)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Valori letti dall'HX1000i di Davide con LHM 0.9.6.
+    #[test]
+    fn corsair_psu() {
+        let leaf = |id: &str, t: &str, name: &str, v: &str| serde_json::json!({"Text": name, "Value": v, "SensorId": id, "Type": t, "Children": []});
+        let v = serde_json::json!({"Text": "Sensor", "Children": [{"Text": "PC", "Children": [
+            {"Text": "Corsair HX1000i", "HardwareId": "/psu/corsair/0", "ImageURL": "images_icon/power-supply.png", "Children": [
+                {"Text": "Voltages", "Children": [leaf("/psu/corsair/0/voltage/3", "Voltage", "Input", "230,000 V"), leaf("/psu/corsair/0/voltage/4", "Voltage", "+12V", "12,125 V")]},
+                {"Text": "Fans", "Children": [leaf("/psu/corsair/0/fan/2", "Fan", "Case", "0 RPM")]},
+                {"Text": "Powers", "Children": [leaf("/psu/corsair/0/power/13", "Power", "Total watts", "188,0 W")]},
+                {"Text": "Times", "Children": [leaf("/psu/corsair/0/timespan/15", "TimeSpan", "Uptime", "0:05:16"), leaf("/psu/corsair/0/timespan/16", "TimeSpan", "Total uptime", "327:10:05:16")]}
+            ]}]}]});
+        let mut c = Collect::default();
+        parse(&v, &mut c);
+        assert_eq!(c.hardware.len(), 1);
+        assert_eq!(c.hardware[0].kind, kind::PSU);
+        let got: Vec<_> = c.readings.iter().map(|r| (r.meta.name.as_str(), r.value, r.meta.unit.as_str())).collect();
+        assert_eq!(got, vec![
+            ("Ingresso dalla presa", 230.0, "V"),
+            ("+12V", 12.125, "V"),
+            ("Ventola alimentatore", 0.0, "RPM"),
+            ("Potenza totale erogata", 188.0, "W"),
+            ("Acceso da", 316.0, "s"),
+            ("Funzionamento totale", 28_289_116.0, "s"),
+            ("Carico sulla potenza nominale", 18.8, "%"),
+        ]);
+        assert_eq!(c.readings[1].meta.id, "lhm:/psu/corsair/0/voltage/4");
+        assert_eq!(rated_watts("Corsair RM650i"), Some(650.0));
+        assert_eq!(rated_watts("Alimentatore"), None);
+        assert_eq!(parse_timespan("-"), None);
+    }
 
     #[test]
     fn parses_lhm_tree() {
