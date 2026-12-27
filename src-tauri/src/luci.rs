@@ -19,7 +19,7 @@ pub fn load() -> LuciConfig {
 pub fn start() {
     let (tx, rx) = channel();
     if WORKER.set(Mutex::new(tx)).is_ok() {
-        std::thread::spawn(move || run(rx, load()));
+        std::thread::spawn(move || run(rx, load(), file().with_extension("log")));
     }
 }
 

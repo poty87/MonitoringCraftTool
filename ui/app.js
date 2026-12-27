@@ -991,7 +991,7 @@ const REG_TABS = [
   { id: "oc", label: "Overclock GPU", sections: ["sec-gp", "sec-vf", "sec-gpu"] },
   { id: "cool", label: "Raffreddamento", sections: ["sec-fans"] },
   { id: "ia", label: "IA locale", sections: ["sec-modes", "sec-forget"] },
-  { id: "kb", label: "Luci", sections: ["sec-kb", "sec-mouse", "sec-board", "sec-ram"] },
+  { id: "kb", label: "Luci", sections: ["sec-lprof", "sec-kb", "sec-mouse", "sec-board", "sec-ram"] },
 ];
 let regTab = localStorage.getItem("mct-reg-tab") || "oc";
 // Divide la pagina in schede: ogni scheda mostra solo le sue sezioni, nell'ordine indicato.
