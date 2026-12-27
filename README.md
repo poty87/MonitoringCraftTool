@@ -137,6 +137,7 @@ La tastiera esegue da sola gli effetti (respiro, onda, reattivo...). Nella stess
 e quelle delle schede madri ASUS con controller **AURA USB** (luci integrate, connettori RGB a 12 V e strisce indirizzabili).
 Per ogni connettore si possono scegliere fino a 8 colori, divisi in gruppi di LED o usati dagli effetti: gradiente, bande, inseguimento, rimbalzo, riempimento,
 cielo stellato, fuoco, temperatura della CPU. I colori scelti si salvano come **preset** con un nome, disponibili per tutte le luci. Questi effetti li calcola l'app, che deve restare aperta.
+I colori fermi si rimandano ogni 10 secondi. Collegamenti, errori e cambi di effetto finiscono in `%APPDATA%\MonitoringCraftTool\luci.log`.
 Gli effetti eseguiti dai dispositivi si rimandano solo quando cambiano o quando il dispositivo si ricollega, e non si scrivono nella sua memoria permanente.
 
 Le luci delle **RAM DDR4 con controller ENE** (per esempio G.Skill Trident Z RGB) si gestiscono sulle schede madri AMD Ryzen, dopo una conferma: il controller
