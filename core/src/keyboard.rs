@@ -67,6 +67,7 @@ const RAINBOW: [Rgb; 7] = [[255, 0, 0], [255, 128, 0], [255, 255, 0], [0, 255, 0
 /// Onda e increspatura hanno invece una sfumatura: numero di colori, poi (posizione %, R, G, B).
 pub fn effect_packet(e: &KbEffect, luminosita: u8) -> Option<Packet> {
     let (mode, gradient) = match e.tipo.as_str() {
+        "spento" => (0, false),
         "respiro" => (1, false),
         "ciclo" => (2, false),
         "reattivo" => (3, false),
@@ -85,6 +86,7 @@ pub fn effect_packet(e: &KbEffect, luminosita: u8) -> Option<Packet> {
         _ => 0,
     };
     let colors: Vec<Rgb> = match (mode, e.casuale, gradient) {
+        (0, _, _) => vec![[0; 3]],
         (2, _, _) | (_, true, false) => vec![],
         (_, true, true) => RAINBOW.to_vec(),
         _ => [&e.colore, &e.colore2].into_iter().filter_map(|c| parse_hex(c)).collect(),
@@ -133,6 +135,14 @@ impl KbConfig {
     /// Profilo da tenere sulla tastiera, se l'app la gestisce.
     fn active(&self) -> Option<&KbProfile> {
         self.profili.iter().find(|p| self.gestita && p.nome == self.attivo)
+    }
+
+    /// La stessa configurazione a luci spente: tutta la tastiera nera, anche i tasti senza un colore.
+    pub fn dark(mut self) -> Self {
+        for p in &mut self.profili {
+            p.effetto = Some(KbEffect { tipo: "spento".into(), ..Default::default() });
+        }
+        self
     }
 }
 
@@ -369,6 +379,18 @@ mod tests {
         assert_eq!(c.active().unwrap().leds(), vec![(24, [1, 2, 3])]);
         assert_eq!(serde_json::from_str::<KbConfig>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
         assert_eq!(KbConfig { gestita: false, ..c }.active(), None);
+    }
+
+    #[test]
+    fn dark_keeps_the_colors() {
+        let p = KbProfile { nome: "A".into(), tasti: BTreeMap::from([(24, "#010203".to_string())]), ..Default::default() };
+        let c = KbConfig { gestita: true, attivo: "A".into(), profili: vec![p], ..Default::default() }.dark();
+        let p = c.active().unwrap();
+        assert_eq!(p.leds().len(), 1);
+        // come il colore di accensione, ma senza il salvataggio nella memoria della tastiera
+        let off = effect_packet(p.effetto.as_ref().unwrap(), p.luminosita).unwrap();
+        assert_eq!((off[1..5].to_vec(), off[7], off[10..13].to_vec()), (vec![0x51, 0x2C, 0, 0], 0, vec![0; 3]));
+        assert!(KbConfig { gestita: false, ..c }.active().is_none());
     }
 
     #[test]

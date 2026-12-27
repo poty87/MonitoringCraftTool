@@ -23,8 +23,18 @@ pub fn load() -> KbConfig {
 pub fn start() {
     let (tx, rx) = channel();
     if WORKER.set(Mutex::new(tx)).is_ok() {
-        std::thread::spawn(move || run(rx, load()));
+        std::thread::spawn(move || run(rx, visible(load())));
     }
+}
+
+/// Quello che la tastiera deve mostrare: niente, se le luci sono spente dal pulsante unico.
+fn visible(c: KbConfig) -> KbConfig {
+    if crate::luci::off() { c.dark() } else { c }
+}
+
+/// Applica la configurazione senza salvarla.
+pub fn apply(config: KbConfig) -> Result<(), String> {
+    send(Cmd::Config(visible(config)))
 }
 
 pub fn send(cmd: Cmd) -> Result<(), String> {
@@ -56,7 +66,7 @@ pub fn keyboard_save(config: KbConfig) -> Result<(), String> {
     }
     let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     crate::settings::atomic_write(&f, &text)?;
-    send(Cmd::Config(config))
+    apply(config)
 }
 
 #[tauri::command]
