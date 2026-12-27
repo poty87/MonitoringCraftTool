@@ -839,6 +839,50 @@ fn autostart_enabled(app: &tauri::AppHandle) -> bool {
     app.autolaunch().is_enabled().unwrap_or(false)
 }
 
+fn autostart_file() -> PathBuf {
+    keyboard::file().with_file_name("avvio.json")
+}
+
+fn exe_date() -> u64 {
+    let date = std::env::current_exe().and_then(std::fs::metadata).and_then(|m| m.modified()).ok();
+    date.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+}
+
+/// La voce Run esiste, anche se spenta da Gestione attivita'. Nel dubbio si risponde di si'.
+fn autostart_entry_present(app: &tauri::AppHandle) -> bool {
+    let mut cmd = std::process::Command::new("reg.exe");
+    cmd.args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", &app.package_info().name]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.output().map_or(true, |o| o.status.code() != Some(1))
+}
+
+/// Tiene una copia della scelta "Avvia con il computer" e la rimette se una reinstallazione l'ha tolta.
+fn autostart_sync(app: &tauri::AppHandle) {
+    use tauri_plugin_autostart::ManagerExt;
+    let saved: mct_core::avvio::Saved =
+        std::fs::read_to_string(autostart_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    if saved.attivo && !autostart_enabled(app) && saved.lost(exe_date(), autostart_entry_present(app)) {
+        if let Err(e) = app.autolaunch().enable() {
+            eprintln!("Avvio con il computer non ripristinato: {e}");
+            return; // si riprova al prossimo avvio
+        }
+    }
+    autostart_remember(app);
+}
+
+fn autostart_remember(app: &tauri::AppHandle) {
+    let now = mct_core::avvio::Saved { attivo: autostart_enabled(app), programma: exe_date() };
+    let file = autostart_file();
+    if let Some(d) = file.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = settings::atomic_write(&file, &serde_json::to_string(&now).unwrap_or_default());
+}
+
 #[tauri::command]
 fn autostart_get(app: tauri::AppHandle) -> bool {
     autostart_enabled(&app)
@@ -850,6 +894,7 @@ fn autostart_set(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
     use tauri_plugin_autostart::ManagerExt;
     let al = app.autolaunch();
     if enabled { al.enable() } else { al.disable() }.map_err(|e| e.to_string())?;
+    autostart_remember(&app);
     Ok(autostart_enabled(&app))
 }
 
@@ -905,6 +950,7 @@ fn main() {
         })
         .setup(|app| {
             let from_autostart = std::env::args().any(|a| a == "--autostart");
+            autostart_sync(app.handle());
             // L'attivita' pianificata c'e' sempre; decide la scelta "Avvia con il computer".
             if std::env::args().any(|a| a == "--autostart-task") && !autostart_enabled(app.handle()) {
                 std::process::exit(0);
