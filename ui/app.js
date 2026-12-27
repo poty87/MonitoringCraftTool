@@ -1041,6 +1041,7 @@ function renderProfiles() {
         (importata da profiles.json di local-llm) aggiunge le sue: quantizzazione, contesto, cache KV, argomenti di llama.cpp. Se è caricato un altro modello chiede prima di sostituirlo.
         Se nell'ingranaggio di Studio il motore è <b>Strata</b> (o la configurazione ha <code>"engine": "strata"</code>), il modello viene caricato con Strata:
         valgono variante e contesto, le opzioni di llama.cpp vengono lasciate da parte.
+        Una configurazione con la sezione <code>external</code> parte con <code>local_llm.py load --profile</code>, che libera Studio e avvia Strata a parte.
         La modalità gioco aspetta che Supermemory finisca di salvare, scarica i modelli da tutti i programmi (chiede se non è quello della modalità IA),
         chiude Supermemory e il server di Studio senza finestra (non l'app di Studio, se è aperta), ferma Strata se è rimasto acceso e riporta la GPU in automatico.</p>
     </section>
@@ -1680,7 +1681,7 @@ async function refreshIaModels(loud) {
   renderIaPick();
   updateProfiles(false);
 }
-const ENGINE = { studio: "Unsloth Studio", ollama: "Ollama", lmstudio: "LM Studio" };
+const ENGINE = { studio: "Unsloth Studio", ollama: "Ollama", lmstudio: "LM Studio", strata: "Strata" };
 const eng = (m) => m || "studio";
 function renderIaPick() {
   const sel = $("ia-pick"); if (!sel || !modeState) return;
@@ -1690,9 +1691,9 @@ function renderIaPick() {
   const modelName = (id) => models.find((x) => x.path === id || x.model_id === id)?.nome ?? id;
   let html = cur ? "" : `<option value="" selected>— scegli —</option>`;
   const values = [];
-  if (presets.length) html += `<optgroup label="Configurazioni (local-llm, Unsloth Studio)">` + presets.map((p) => {
+  if (presets.length) html += `<optgroup label="Configurazioni (local-llm)">` + presets.map((p) => {
     values.push("p:" + p.nome);
-    return `<option value="p:${esc(p.nome)}">${esc(p.nome)} · ${esc(modelName(p.modello))}</option>`; }).join("") + `</optgroup>`;
+    return `<option value="p:${esc(p.nome)}">${esc(p.nome)} · ${esc(p.external ? "Strata, fuori da Studio" : modelName(p.modello))}</option>`; }).join("") + `</optgroup>`;
   for (const e of Object.keys(ENGINE)) {
     const list = models.filter((x) => eng(x.motore) === e);
     if (!list.length) continue;
@@ -1710,7 +1711,7 @@ function renderIaPick() {
   const savedEng = Object.entries(motori).find(([k]) => o.gguf_variant ? k.toLowerCase() === `${mid}:${String(o.gguf_variant).toLowerCase()}` : k.toLowerCase().startsWith(`${mid}:`))?.[1];
   const studioEng = curEng === "studio" ? String(o.engine || savedEng || "").toLowerCase() : "";
   const managed = studioEng && studioEng !== "auto";
-  const opts = [managed ? `motore ${studioEng === "strata" ? "Strata" : studioEng}` : "", o.gguf_variant,
+  const opts = p?.external ? "avviato da local_llm.py, fuori da Unsloth Studio" : [managed ? `motore ${studioEng === "strata" ? "Strata" : studioEng}` : "", o.gguf_variant,
     o.max_seq_length ? `contesto ${Math.round(o.max_seq_length / 1024)}k` : "", !managed && o.cache_type_kv ? `KV ${o.cache_type_kv}` : "",
     !managed && o.n_parallel ? `${o.n_parallel} corsie` : "", !managed && (o.llama_extra_args ?? []).length ? `llama.cpp: ${o.llama_extra_args.join(" ")}` : ""].filter(Boolean).join(" · ");
   $("ia-info").innerHTML = [

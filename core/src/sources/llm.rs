@@ -131,7 +131,9 @@ impl LlmSource {
         // llama.cpp: tutti i llama-server in esecuzione (anche quelli avviati da
         // Unsloth Studio, Hermes, ecc.), piu' la porta predefinita 8080.
         let mut servers = sys.llama_servers();
-        if !servers.iter().any(|s| s.3 == 8080) {
+        // Strata sulla 8080 risponde anche a /props come llama.cpp: li' ci pensa il blocco di Strata.
+        let strata = sys.strata_servers();
+        if !servers.iter().any(|s| s.3 == 8080) && !strata.iter().any(|s| s.port == 8080) {
             servers.push((0, String::new(), "127.0.0.1".into(), 8080, None));
         }
         let mut seen = Vec::new();
@@ -152,7 +154,7 @@ impl LlmSource {
         // Strata: il server python `serve.server --engine strata` (anche quello avviato da
         // Unsloth Studio su una porta a caso). Il motore vero (strata.exe) e' un suo figlio.
         let engines = sys.strata_engine_pids();
-        for srv in sys.strata_servers() {
+        for srv in strata {
             if seen.contains(&srv.port) {
                 continue;
             }

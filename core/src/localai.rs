@@ -377,6 +377,9 @@ pub fn engine_label(e: &str) -> String {
 pub mod strata {
     use super::*;
 
+    /// Porta predefinita di Strata avviato fuori da Studio.
+    pub const STRATA_PORT: u16 = 8080;
+
     /// Strata installato: da Unsloth Studio o da solo (%LOCALAPPDATA%\Strata).
     pub fn installed() -> bool {
         home().join(".unsloth").join("studio").join("engines").join("strata").join("active.json").is_file()
@@ -423,6 +426,54 @@ pub mod strata {
             return None;
         }
         v.get("model").and_then(|m| m.as_str()).map(String::from)
+    }
+
+    /// Porta su cui un profilo con `external` serve il modello: "port", oppure quella di un
+    /// indirizzo locale ("url", "base_url", "health"...); predefinita 8080.
+    pub fn external_port(ext: &Value) -> u16 {
+        let num = |v: &Value| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()).and_then(|n| u16::try_from(n).ok()).filter(|n| *n > 0);
+        if let Some(p) = ext.get("port").and_then(num) {
+            return p;
+        }
+        strings(ext)
+            .iter()
+            .filter_map(|s| s.strip_prefix("http://"))
+            .find_map(|s| s.split('/').next()?.rsplit_once(':')?.1.parse().ok())
+            .unwrap_or(STRATA_PORT)
+    }
+
+    /// Il modello `served` (da /health) e' quello del profilo: compare tra i nomi dati oppure in
+    /// `external`, per nome, per file di configurazione (strata-<modello>.json, run-<modello>.bat)
+    /// o come "model_name" dentro quel file.
+    pub fn external_serves(ext: &Value, names: &[&str], served: &str) -> bool {
+        let want = norm(served);
+        if want.is_empty() {
+            return false;
+        }
+        let mut found: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        for s in strings(ext).into_iter().chain(names.iter().map(|n| n.to_string())) {
+            let file = s.rsplit(['/', '\\']).next().unwrap_or("");
+            let stem = file.rsplit_once('.').map_or(file, |(a, _)| a);
+            for prefix in ["", "strata-", "run-"] {
+                found.extend(stem.strip_prefix(prefix).map(String::from));
+            }
+            if s.to_lowercase().ends_with(".json") {
+                let cfg = std::fs::read_to_string(&s).ok().and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok());
+                found.extend(cfg.and_then(|c| Some(c.get("model_name")?.as_str()?.to_string())));
+            }
+            found.push(s);
+        }
+        found.iter().any(|f| norm(f) == want)
+    }
+
+    /// Tutte le stringhe dentro un valore JSON.
+    fn strings(v: &Value) -> Vec<String> {
+        match v {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(a) => a.iter().flat_map(strings).collect(),
+            Value::Object(o) => o.values().flat_map(strings).collect(),
+            _ => vec![],
+        }
     }
 
     /// Ferma ogni server e motore di Strata (libera la VRAM); ritorna quanti processi ha chiuso.
@@ -759,6 +810,25 @@ mod tests {
         assert!(m.matches("Qwen4-30B-A3B-GGUF"));
         assert!(!m.matches("unsloth/gemma-4-12b-GGUF"));
         assert!(!m.matches(""));
+    }
+
+    #[test]
+    fn strata_external() {
+        let port = strata::external_port;
+        assert_eq!(port(&json!({ "engine": "strata" })), 8080);
+        assert_eq!(port(&json!({ "port": 8090 })), 8090);
+        assert_eq!(port(&json!({ "port": "8091" })), 8091);
+        assert_eq!(port(&json!({ "health": "http://127.0.0.1:8092/health" })), 8092);
+        let serves = |e: Value, s: &str| strata::external_serves(&e, &["nemochonk-strata", "NemoChonk 95B"], s);
+        assert!(serves(json!({ "model": "nemochonk-ultra" }), "nemochonk-ultra"));
+        assert!(serves(json!({ "cmd": [r"C:\strata\install\run-nemochonk-ultra.bat"] }), "nemochonk-ultra"));
+        assert!(serves(json!({ "config": "C:/strata/strata-nemochonk-ultra.json" }), "nemochonk-ultra"));
+        assert!(!serves(json!({ "model": "nemochonk-ultra" }), "qwen4-35b-a3b-ud-iq4_xs"));
+        assert!(!serves(json!({ "port": 8080 }), ""));
+        let f = std::env::temp_dir().join(format!("mct_ext_{}.json", std::process::id()));
+        std::fs::write(&f, r#"{"model_name": "nemochonk-ultra"}"#).unwrap();
+        assert!(serves(json!({ "config": f.to_str().unwrap() }), "nemochonk-ultra"));
+        std::fs::remove_file(f).ok();
     }
 
     #[test]
