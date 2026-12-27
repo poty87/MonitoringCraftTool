@@ -74,6 +74,7 @@ const ICONS = {
   gpu: '<path d="M2 6h20v11H2zM6 17v3M18 17v3"/><circle cx="9" cy="11.5" r="2.5"/><circle cx="16" cy="11.5" r="2.5"/>',
   memory: '<path d="M3 7h18v9H3zM7 16v3M11 16v3M15 16v3M7 10v3M11 10v3M15 10v3"/>',
   motherboard: '<path d="M3 3h18v18H3zM7 7h5v5H7zM15 7h2M15 11h2M7 16h10"/>',
+  psu: '<path d="M3 5h18v14H3zM17 9h.01M17 12h.01M17 15h.01"/><circle cx="9.5" cy="12" r="4"/><path d="M10 9.5 8.5 12h2L9 14.5"/>',
   storage: '<path d="M4 4h16v16H4z"/><circle cx="12" cy="12" r="4"/><path d="M12 12h.01"/>',
   network: '<path d="M2 9a15 15 0 0 1 20 0M5 13a10 10 0 0 1 14 0M8.5 16.5a5 5 0 0 1 7 0M12 20h.01"/>',
   llm: '<path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5z"/>',
@@ -88,6 +89,7 @@ const TABS = [
   { id: "gpu", label: "GPU", kind: "gpu" },
   { id: "memory", label: "Memoria", kind: "memory" },
   { id: "motherboard", label: "Scheda madre", kind: "motherboard" },
+  { id: "psu", label: "Alimentatore", kind: "psu", hideEmpty: true },
   { id: "storage", label: "Archiviazione", kind: "storage" },
   { id: "network", label: "Rete", kind: "network" },
   { id: "llm", label: "LLM", kind: "llm" },
@@ -103,7 +105,7 @@ const CATEGORIES = [
   ["Power", "Consumi"], ["Current", "Correnti"], ["Fan", "Ventole"], ["Control", "Controllo ventole"],
   ["Frequency", "Frequenze (Hz)"], ["Throughput", "Velocità di trasferimento"], ["Data", "Dati e memoria"],
   ["SmallData", "Dati e memoria (MB)"], ["Level", "Livelli (usura, batteria)"], ["Factor", "Altri valori"],
-  ["Energy", "Energia"], ["Timing", "Tempi"], ["Flow", "Flusso"], ["Noise", "Rumore"],
+  ["Energy", "Energia"], ["Timing", "Tempi"], ["Flow", "Flusso"], ["Noise", "Rumore"], ["TimeSpan", "Tempo di funzionamento"],
 ];
 const CAT_ORDER = new Map(CATEGORIES.map(([k], i) => [k, i]));
 const CAT_LABEL = new Map(CATEGORIES);
@@ -123,6 +125,7 @@ function fmt(v, unit) {
     case "B/s": return human(v, true);
     case "GB": return v >= 1024 ? { num: nf(v / 1024, 2), unit: "TB" } : { num: nf(v, v >= 100 ? 1 : 2), unit };
     case "MB": return v >= 10240 ? { num: nf(v / 1024, 1), unit: "GB" } : { num: nf(v, 0), unit };
+    case "s": return { num: v >= 86400 ? `${nf(Math.floor(v / 86400), 0)} g ${fmtDuration(v % 86400).slice(0, 5)}` : fmtDuration(v), unit: "" };
     case "V": return { num: nf(v, 3), unit };
     case "A": return { num: nf(v, 2), unit };
     case "%": case "°C": case "W": case "token/s": return { num: nf(v, 1), unit };
@@ -354,10 +357,29 @@ function renderKind(kind) {
   if (!hws.length && kind !== "llm") html += `<div class="empty">Nessun sensore disponibile per questa categoria.<br>${KIND_HELP[kind] ?? ""}</div>`;
   if (kind === "network" && hws.length) html += networkView(hws);
   else for (const h of hws) html += hwCard(h);
+  if (kind === "psu" && hws.length) html += `<div class="card" id="psu-info" hidden></div>`;
   if (kind === "cpu") html += `<div class="card"><div class="card-head"><h2>Processi più attivi</h2><span class="src">aggiornati ogni 2 secondi</span></div><table class="procs" id="procs"></table></div>`;
   view.innerHTML = html;
   bindSensorTables();
   if (kind === "llm") renderLlm();
+  if (kind === "psu") fillPsuInfo();
+}
+
+// ----- alimentatore: impostazioni lette via USB quando si apre la scheda (al massimo una volta al minuto,
+// perche' LibreHardwareMonitor interroga lo stesso dispositivo)
+let psuInfo = null, psuInfoAt = 0;
+async function fillPsuInfo() {
+  if (Date.now() - psuInfoAt > 60000) {
+    psuInfoAt = Date.now();
+    psuInfo = await api.invoke("psu_info").catch(() => null);
+  }
+  const box = $("psu-info");
+  if (!box || !psuInfo) return;
+  const say = (v, yes, no) => (v == null ? "non letto" : v ? yes : no);
+  box.innerHTML = `<div class="card-head"><h2>Impostazioni dell'alimentatore</h2><span class="src">lette via USB</span></div>
+    <table class="procs"><tr><td>Protezione della +12 V</td><td>${say(psuInfo.single_rail, "linea unica (single rail)", "linee divise (multi rail)")}</td></tr>
+    <tr><td>Ventola</td><td>${say(psuInfo.fan_auto, "automatica", "velocità fissa")}</td></tr></table>`;
+  box.hidden = false;
 }
 
 // ----- rete: in evidenza download/upload delle schede fisiche, le altre raggruppate in fondo
@@ -542,7 +564,7 @@ const TILE_COLORS = [
   ["ambra", "#d9a03a"], ["terracotta", "#c46a48"], ["magenta", "#c25bc2"], ["lavanda", "#a08fd8"],
   ["oliva", "#9a9a45"], ["grigio blu", "#7a8fa8"],
 ];
-const KIND_COLOR = { cpu: "#4a8fd9", gpu: "#3fae6a", memory: "#9b72d6", motherboard: "#d0873a", storage: "#c9a227", network: "#2fb0ae", llm: "#d46a9a" };
+const KIND_COLOR = { cpu: "#4a8fd9", gpu: "#3fae6a", memory: "#9b72d6", motherboard: "#d0873a", psu: "#8fb83a", storage: "#c9a227", network: "#2fb0ae", llm: "#d46a9a" };
 function tileColor(p, hw) {
   if (p.color === "none") return null;
   if (p.color) return p.color;
@@ -773,6 +795,7 @@ function suggestPins() {
     find("gpu", "Power", /package|total|board/i),
     find("gpu", "SmallData", /used/i) ?? find("gpu", "Load", /memory$/i),
     find("motherboard", "Voltage", /vcore/i),
+    find("psu", "Power", /totale/i),
     find("storage", "Temperature", /./),
     find("network", "Throughput", /download/i),
   ].filter(Boolean);
@@ -1762,6 +1785,7 @@ function niceStep(range, ticks) {
 /** Etichetta dell'asse: decimali in base al passo della griglia. */
 function fmtTick(v, unit, step) {
   if (unit === "B/s") { const h = human(v, true); return `${h.num} ${h.unit}`; }
+  if (unit === "s") return fmt(v, unit).num;
   const d = Math.min(3, Math.max(0, -Math.floor(Math.log10(step) + 1e-9)));
   const n = nf(Math.abs(v) < step / 1e6 ? 0 : v, d);
   return unit ? `${n} ${unit}` : n;

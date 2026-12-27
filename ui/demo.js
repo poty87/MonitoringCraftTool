@@ -65,6 +65,19 @@
   for (let i = 1; i <= 3; i++) add("Fan", `Chassis Fan #${i}`, "RPM", 850, 150, 60 + i * 5, 10);
   add("Control", "CPU Fan", "%", 52, 18, 45);
 
+  addHw("lhm:/psu/corsair/0", "Corsair HX1000i", "psu", "LibreHardwareMonitor");
+  add("Temperature", "Regolatori (VRM)", "°C", 38, 2, 200, 0.2);
+  add("Temperature", "Interno alimentatore", "°C", 28, 1, 200, 0.2);
+  add("Fan", "Ventola alimentatore", "RPM", 0);
+  add("Voltage", "Ingresso dalla presa", "V", 230);
+  [["+12V", 12.12, 0.03, 18, 7], ["+5V", 5.0, 0.03, 8.6, 0.8], ["+3.3V", 3.3, 0.008, 6.1, 0.4]].forEach(([n, v, dv, a, da]) => {
+    add("Voltage", n, "V", v, dv, 50); add("Current", n, "A", a, da, 50); add("Power", n, "W", v * a, v * da, 50); });
+  add("Power", "Potenza totale erogata", "W", 280, 85, 50);
+  add("Power", "Somma delle tre linee", "W", 280, 85, 50);
+  add("TimeSpan", "Acceso da", "s", 4316);
+  add("TimeSpan", "Funzionamento totale", "s", 28289116);
+  add("Load", "Carico sulla potenza nominale", "%", 28, 8.5, 50);
+
   addHw("lhm:/ram", "Memoria generica", "memory", "LibreHardwareMonitor");
   add("Load", "Memory", "%", 58, 6, 240, 0.4);
   add("Data", "Memory Used", "GB", 18.6, 2, 240, 0.1);
@@ -230,6 +243,7 @@
         case "autostart_get": return autostart;
         case "alarms_set": alarmRules = a.rules; return;
         case "alarm_snooze": for (const [k, st] of alarmState) if ((!a.id || a.id === k) && st.active) st.snoozed_until = Date.now() + a.minutes * 60000; return;
+        case "psu_info": return { single_rail: true, fan_auto: true };
         case "net_adapters": return [{ name: "Ethernet", description: "Intel(R) Ethernet Controller I226-V", status: "Up" }, { name: "Wi-Fi", description: "Intel(R) Wi-Fi 7 BE200", status: "Disconnected" }];
         case "autostart_set": autostart = a.enabled; return autostart;
         case "check_update": return { current: "0.5.0", available: true, version: "0.5.1", notes: "Esempio di note di rilascio.", date: null };
