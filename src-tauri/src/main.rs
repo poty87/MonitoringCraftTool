@@ -397,7 +397,7 @@ struct ModelsOut {
     loaded: Vec<String>,
 }
 
-// ----- dimentica chat (Supermemory)
+// ----- dimentica chat (Hindsight)
 
 #[tauri::command]
 async fn memchat_list() -> Result<Vec<mct_core::memchat::Chat>, String> {
@@ -410,8 +410,13 @@ async fn memchat_forget(ids: Vec<String>) -> Result<mct_core::memchat::Esito, St
 }
 
 #[tauri::command]
-async fn supermemory_start() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(profiles::start_supermemory).await.map_err(|e| e.to_string())?
+async fn memchat_search(query: String) -> Result<Vec<mct_core::memchat::Trovato>, String> {
+    tauri::async_runtime::spawn_blocking(move || mct_core::memchat::search(&query)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn hindsight_start() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(profiles::start_hindsight).await.map_err(|e| e.to_string())?
 }
 
 /// Rilegge dai programmi accesi i modelli installati e quelli caricati.
@@ -1205,7 +1210,8 @@ fn main() {
             backup_restore_files,
             memchat_list,
             memchat_forget,
-            supermemory_start,
+            memchat_search,
+            hindsight_start,
             settings_export,
             update::check_update,
             update::install_update,

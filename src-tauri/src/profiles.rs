@@ -1,8 +1,8 @@
 //! Profili d'uso del PC: modalita' gioco e modalita' IA e GPU a frequenze fisse.
 //!
-//! Modalita' IA: accende Unsloth Studio (senza finestra) e Supermemory se sono spenti, poi carica
-//! il modello scelto. Modalita' gioco: lascia finire Supermemory, scarica il modello, chiude
-//! Supermemory e il server di Studio senza finestra e riporta la GPU in automatico.
+//! Modalita' IA: accende Unsloth Studio (senza finestra) e Hindsight se sono spenti, poi carica
+//! il modello scelto. Modalita' gioco: ferma Hindsight, scarica il modello, chiude il server di
+//! Studio senza finestra e riporta la GPU in automatico.
 //!
 //! Le azioni che richiedono l'amministratore girano in attivita' pianificate registrate
 //! dall'installer (scripts/profili.ps1 -Action Install). L'app le avvia senza UAC e legge
@@ -365,7 +365,7 @@ pub struct Caps {
     pub ollama: bool,
     pub lmstudio: bool,
     pub strata: bool,
-    pub supermemory: bool,
+    pub hindsight: bool,
 }
 
 pub fn caps() -> Caps {
@@ -378,7 +378,7 @@ pub fn caps() -> Caps {
         ollama: localai::ollama::installed(),
         lmstudio: localai::lmstudio::installed(),
         strata: localai::strata::installed(),
-        supermemory: localai::supermemory_installed(),
+        hindsight: localai::hindsight_installed(),
     }
 }
 
@@ -630,7 +630,7 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
             }
         }
     }
-    ensure_supermemory(&p, &mut avvisi);
+    ensure_hindsight(&p, &mut avvisi);
     // 2) il modello e' ancora installato?
     p(&format!("Leggo i modelli di {label}..."));
     let models = match engine.as_str() {
@@ -692,14 +692,11 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
 
 const T_AI_ANNULLATA: &str = "Modalità IA annullata: il modello caricato resta quello di prima.";
 
-/// Supermemory (se c'e' su questo PC) lavora insieme al modello: si accende se e' spento.
-fn ensure_supermemory(p: &dyn Fn(&str), avvisi: &mut Vec<String>) {
-    if localai::supermemory_installed()
-        && !localai::port_open(localai::SUPERMEMORY_PORT)
-        && localai::find_processes(Some("supermemory-server"), &[]).is_empty()
-    {
-        p("Avvio Supermemory...");
-        if let Err(e) = start_supermemory() {
+/// Hindsight (se c'e' su questo PC) lavora insieme al modello: si accende se e' spento.
+fn ensure_hindsight(p: &dyn Fn(&str), avvisi: &mut Vec<String>) {
+    if localai::hindsight_installed() && !localai::hindsight_up() {
+        p("Avvio Hindsight...");
+        if let Err(e) = start_hindsight() {
             avvisi.push(e);
         }
     }
@@ -739,7 +736,7 @@ fn mode_ai_external(ui: &dyn ModeUi, preset: &IaPreset) -> Result<(String, bool)
     let p = |t: &str| set_phase("ia", ui, t);
     let mut avvisi: Vec<String> = Vec::new();
     let port = localai::strata::external_port(preset.external.as_ref().unwrap_or(&serde_json::Value::Null));
-    ensure_supermemory(&p, &mut avvisi);
+    ensure_hindsight(&p, &mut avvisi);
     p("Controllo i modelli caricati...");
     if localai::strata::model(port).is_some_and(|m| preset.serves(&m)) {
         return Ok((with_notes(format!("{} con Strata è già caricato: i modelli locali sono pronti.", preset.nome), &avvisi), true));
@@ -825,35 +822,13 @@ fn with_notes(mut msg: String, notes: &[String]) -> String {
     msg
 }
 
-/// Modalita' gioco: lascia finire Supermemory, scarica il modello, chiude Supermemory e il server
-/// di Studio senza finestra, GPU in automatico. Ritorna (messaggio, completata).
+/// Modalita' gioco: ferma Hindsight, scarica il modello, chiude il server di Studio senza
+/// finestra, GPU in automatico. Ritorna (messaggio, completata).
 fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
     let p = |t: &str| set_phase("gioco", ui, t);
     let mut fatto: Vec<String> = Vec::new();
     let mut avvisi: Vec<String> = Vec::new();
     let vram_before = localai::vram_used_mb();
-    let sm_running = || !localai::find_processes(Some("supermemory-server"), &[]).is_empty();
-
-    // 0) Supermemory finisce i salvataggi in corso con il modello ancora caricato.
-    if sm_running() {
-        if let Some(n) = localai::supermemory_busy().filter(|n| *n > 0) {
-            let t = Instant::now();
-            let mut n = n;
-            while n > 0 && t.elapsed() < Duration::from_secs(600) {
-                p(&format!("Supermemory sta salvando {n} documenti: aspetto che finisca (al massimo 10 minuti)..."));
-                std::thread::sleep(Duration::from_secs(10));
-                n = localai::supermemory_busy().unwrap_or(0);
-            }
-            if n > 0 {
-                let q = format!(
-                    "Dopo 10 minuti Supermemory sta ancora salvando {n} documenti.\n\nSì = spegni comunque (i salvataggi a metà vengono rifatti alla prossima modalità IA).\nNo = lascia tutto acceso."
-                );
-                if !ui.ask(T_GAME, &q) {
-                    return Ok(("Modalità gioco annullata: l'IA locale resta accesa.".into(), false));
-                }
-            }
-        }
-    }
 
     // 1) modelli caricati in Unsloth Studio, Ollama, LM Studio
     p("Controllo i modelli caricati...");
@@ -877,6 +852,22 @@ fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
                 return Ok(("Modalità gioco annullata: il modello resta caricato.".into(), false));
             }
         }
+    }
+
+    // 2) Hindsight si ferma prima del modello, solo con il suo script (dietro c'e' un database).
+    //    Le estrazioni interrotte riprendono da sole al prossimo avvio.
+    if localai::port_open(localai::HINDSIGHT_PORT) || !localai::find_processes(Some("hindsight-api"), &[]).is_empty() {
+        let n = localai::hindsight_busy().unwrap_or(0);
+        p("Chiudo Hindsight...");
+        match stop_hindsight() {
+            Ok(()) if n > 0 => fatto.push(format!("Hindsight chiuso (lavori in sospeso: {n}, riprendono al prossimo avvio)")),
+            Ok(()) => fatto.push("Hindsight chiuso".into()),
+            Err(e) => avvisi.push(e),
+        }
+    }
+
+    // 3) si scaricano i modelli
+    if !loaded.is_empty() {
         let mut engines: Vec<&str> = loaded.iter().map(|(e, _)| e.as_str()).collect();
         engines.dedup();
         for e in engines {
@@ -887,27 +878,7 @@ fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
         fatto.push(if loaded.len() == 1 { "modello scaricato".into() } else { format!("{} modelli scaricati", loaded.len()) });
     }
 
-    // 2) Supermemory: si chiude solo quando nessun documento e' a meta' (resterebbe bloccato).
-    if sm_running() {
-        let t = Instant::now();
-        let mut n = localai::supermemory_busy().unwrap_or(0);
-        while n > 0 && t.elapsed() < Duration::from_secs(300) {
-            p(&format!("Aspetto che Supermemory finisca {n} documenti prima di chiuderlo..."));
-            std::thread::sleep(Duration::from_secs(10));
-            n = localai::supermemory_busy().unwrap_or(0);
-        }
-        if n > 0 {
-            avvisi.push(format!("Supermemory sta ancora elaborando {n} documenti: lo lascio acceso per non rovinarli, riprova più tardi"));
-        } else {
-            p("Chiudo Supermemory...");
-            for (pid, _) in localai::find_processes(Some("supermemory-server"), &[]) {
-                localai::kill_tree(pid);
-            }
-            fatto.push("Supermemory chiuso".into());
-        }
-    }
-
-    // 3) server di Studio senza finestra (non l'app desktop di Studio).
+    // 4) server di Studio senza finestra (non l'app desktop di Studio).
     let headless = localai::find_processes(None, &["studio", "--api-only"]);
     if !headless.is_empty() {
         p("Chiudo il server di Unsloth Studio...");
@@ -917,7 +888,7 @@ fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
         fatto.push("server di Studio chiuso".into());
     }
 
-    // 3b) Strata: il server parte staccato da Studio, quindi chiudendo Studio puo' restare acceso
+    // 4b) Strata: il server parte staccato da Studio, quindi chiudendo Studio puo' restare acceso
     //     con il modello in VRAM. Tutto quello che e' rimasto si ferma qui.
     if localai::strata::running() {
         p("Fermo Strata...");
@@ -926,7 +897,7 @@ fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
         }
     }
 
-    // 4) GPU di nuovo automatica.
+    // 5) GPU di nuovo automatica.
     if state().gpu_locked {
         p("Riporto la GPU alle frequenze automatiche...");
         run("GpuAuto")?;
@@ -989,17 +960,57 @@ fn start_ai_servers(p: &dyn Fn(&str)) -> Result<(), String> {
     Ok(())
 }
 
-/// Avvia Supermemory con il suo script di avvio (%USERPROFILE%\.supermemory\avvia.ps1), se c'e'.
-pub fn start_supermemory() -> Result<(), String> {
-    let script = user_home().join(".supermemory").join("avvia.ps1");
+/// Avvia Hindsight con il suo script (%USERPROFILE%\hindsight\avvia.ps1), che esce con 0 quando e'
+/// pronto o gia' acceso e con 1 se non parte entro 1 minuto.
+pub fn start_hindsight() -> Result<(), String> {
+    match run_hindsight_script("avvia.ps1")? {
+        0 => Ok(()),
+        1 => Err("Hindsight non è partito entro 1 minuto".into()),
+        c => Err(format!("Hindsight non è partito: avvia.ps1 è uscito con codice {c}")),
+    }
+}
+
+/// Ferma Hindsight solo con ferma.ps1: i suoi processi non si terminano mai da qui (c'e' un database).
+fn stop_hindsight() -> Result<(), String> {
+    match run_hindsight_script("ferma.ps1")? {
+        0 => Ok(()),
+        c => Err(format!("Hindsight potrebbe essere ancora acceso: ferma.ps1 è uscito con codice {c}")),
+    }
+}
+
+/// Esegue uno script di Hindsight senza finestra e ritorna il suo codice di uscita.
+fn run_hindsight_script(name: &str) -> Result<i32, String> {
+    let script = localai::hindsight_dir().join(name);
     if !script.is_file() {
-        return Ok(());
+        return Err(format!("Non trovo lo script di Hindsight {}", script.display()));
     }
-    hidden(Command::new("powershell.exe").args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script))
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !wait_port(localai::SUPERMEMORY_PORT, 60) {
-        return Err("Supermemory non e' partito entro 1 minuto.".into());
+    let mut child = hidden(Command::new("powershell.exe").args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Impossibile eseguire {}: {e}", script.display()))?;
+    let t = Instant::now();
+    loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            return Ok(st.code().unwrap_or(-1));
+        }
+        // Lo script non si interrompe: potrebbe essere a meta' della chiusura del database.
+        if t.elapsed() > Duration::from_secs(180) {
+            return Err(format!("{name} di Hindsight non ha finito entro 3 minuti"));
+        }
+        std::thread::sleep(Duration::from_millis(300));
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// I profili salvati quando c'era Supermemory restano validi.
+    #[test]
+    fn profili_con_la_voce_supermemory() {
+        let c: ModeConfig = serde_json::from_str(r#"{"ia_modello":"m","ia_preset":"p","supermemory":true,"preset":[{"nome":"p","modello":"m","supermemory":true}]}"#).unwrap();
+        assert_eq!((c.ia_modello.as_str(), c.ia_preset.as_str(), c.preset.len()), ("m", "p", 1));
+    }
 }

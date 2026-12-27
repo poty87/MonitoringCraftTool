@@ -98,7 +98,7 @@ limite di potenza. Si possono anche importare da Afterburner, che poi non serve 
 La pagina **Regolazioni** ha quattro schede: **Overclock GPU** (profili, curva, frequenze fisse), **Raffreddamento** (ventole), **IA locale** (modalità gioco e IA) e **Luci** (tastiera, mouse e scheda madre). Modalità, GPU e ventole sono anche nel menu dell'icona nella barra di sistema:
 
 - **Modalità IA**: accende, se sono spenti, il server di Unsloth Studio senza finestra
-  (`%USERPROFILE%\.unsloth\studio\...\unsloth.exe studio --api-only`) e Supermemory, poi carica il modello scelto
+  (`%USERPROFILE%\.unsloth\studio\...\unsloth.exe studio --api-only`) e Hindsight (`%USERPROFILE%\hindsight\avvia.ps1`), poi carica il modello scelto
   nella scheda. L'elenco dei modelli installati arriva da Studio; si può scegliere un modello (con le impostazioni
   salvate nel suo ingranaggio) oppure una configurazione importata da `profiles.json` di local-llm (quantizzazione,
   contesto, cache KV, argomenti di llama.cpp). Se è caricato un altro modello chiede prima di sostituirlo.
@@ -109,8 +109,8 @@ La pagina **Regolazioni** ha quattro schede: **Overclock GPU** (profili, curva, 
   se non indicata; registro in `%APPDATA%\MonitoringCraftTool\local-llm.log`).
   Serve la chiave API di Studio nella variabile utente `UNSLOTH_API_KEY`. Si possono scegliere anche i modelli di
   **Ollama** (avviato con `ollama serve` se è spento) e di **LM Studio** (caricati con il suo comando `lms`).
-- **Modalità gioco**: aspetta che Supermemory finisca di salvare (massimo 10 minuti, poi chiede), scarica i modelli da Studio, Ollama e LM Studio
-  (chiede se non è quello della modalità IA), chiude Supermemory e il server di Studio senza finestra (non l'app
+- **Modalità gioco**: ferma Hindsight con `%USERPROFILE%\hindsight\ferma.ps1` (i lavori interrotti riprendono da soli al prossimo avvio), scarica i modelli da Studio, Ollama e LM Studio
+  (chiede se non è quello della modalità IA), chiude il server di Studio senza finestra (non l'app
   desktop di Studio), ferma Strata se è rimasto acceso (il suo server parte staccato da Studio)
   e riporta la GPU alle frequenze automatiche; alla fine dice quanta VRAM ha liberato.
 - **GPU a frequenze fisse** blocca core e memorie della GPU NVIDIA con `nvidia-smi` (valori impostabili, ad

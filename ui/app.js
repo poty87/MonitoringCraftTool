@@ -1034,7 +1034,7 @@ function showRegTab() {
   if (regTab === "oc") drawVf();
   if (regTab === "kb") kbRefresh();
   if (regTab === "ia" && modeState) refreshIaModels(false);
-  if (regTab === "ia" && !mcLoaded && window.mcLoad && sysCaps?.supermemory !== false) window.mcLoad();
+  if (regTab === "ia" && !mcLoaded && window.mcLoad && sysCaps?.hindsight !== false) window.mcLoad();
 }
 
 // ------------------------------------------------------------------ profili d'uso
@@ -1048,7 +1048,7 @@ function renderProfiles() {
     <section class="card" id="sec-modes"><div class="card-head"><h2>Modalità d'uso</h2></div>
       <div class="modes">
         <button class="mode-btn" data-mode="gioco"><b>Modalità gioco</b><span>Scarica il modello LLM e libera la VRAM; la GPU torna alle frequenze automatiche.</span></button>
-        <button class="mode-btn" data-mode="ia"><b>Modalità IA</b><span id="ia-sub">Accende Unsloth Studio e Supermemory e carica il modello scelto qui sotto.</span></button>
+        <button class="mode-btn" data-mode="ia"><b>Modalità IA</b><span id="ia-sub">Accende Unsloth Studio e Hindsight e carica il modello scelto qui sotto.</span></button>
       </div>
       <div class="prof-msg" id="mode-fase"></div>
       <div class="prof-msg" id="mode-msg"></div>
@@ -1060,18 +1060,19 @@ function renderProfiles() {
       <div class="help" id="ia-info"></div>
       <div class="prof-msg" id="ia-msg"></div>
       <p class="help">La modalità IA accende, se è spento, il programma del modello scelto (Unsloth Studio senza finestra, Ollama o il server di LM Studio)
-        e Supermemory se è installato, poi carica il modello. Un modello di Unsloth Studio usa le impostazioni salvate nel suo ingranaggio; una configurazione
+        e Hindsight se è installato, poi carica il modello. Un modello di Unsloth Studio usa le impostazioni salvate nel suo ingranaggio; una configurazione
         (importata da profiles.json di local-llm) aggiunge le sue: quantizzazione, contesto, cache KV, argomenti di llama.cpp. Se è caricato un altro modello chiede prima di sostituirlo.
         Se nell'ingranaggio di Studio il motore è <b>Strata</b> (o la configurazione ha <code>"engine": "strata"</code>), il modello viene caricato con Strata:
         valgono variante e contesto, le opzioni di llama.cpp vengono lasciate da parte.
         Una configurazione con la sezione <code>external</code> parte con <code>local_llm.py load --profile</code>, che libera Studio e avvia Strata a parte.
-        La modalità gioco aspetta che Supermemory finisca di salvare, scarica i modelli da tutti i programmi (chiede se non è quello della modalità IA),
-        chiude Supermemory e il server di Studio senza finestra (non l'app di Studio, se è aperta), ferma Strata se è rimasto acceso e riporta la GPU in automatico.</p>
+        La modalità gioco chiude Hindsight (i lavori interrotti riprendono da soli al prossimo avvio), scarica i modelli da tutti i programmi (chiede se non è quello della modalità IA),
+        chiude il server di Studio senza finestra (non l'app di Studio, se è aperta), ferma Strata se è rimasto acceso e riporta la GPU in automatico.</p>
     </section>
     <section class="card" id="sec-forget"><div class="card-head"><h2>Dimentica chat</h2></div>
-      <p class="help">Le chat di Hermes e di Claude salvate in Supermemory, dalla più recente. Scegli quelle da far dimenticare:
-        vengono cancellate insieme ai ricordi che Supermemory ne aveva estratto. Clicca una riga per leggerne il testo.</p>
-      <div class="row-btns"><button id="mc-load">Carica le chat</button><button id="mc-start" hidden>Avvia Supermemory</button>
+      <p class="help">Le chat di Hermes e di Claude salvate in Hindsight, dalla più recente. Scegli quelle da far dimenticare:
+        vengono cancellate insieme ai ricordi che Hindsight ne aveva estratto. Clicca una riga per leggerne il testo.</p>
+      <div class="row-btns"><input type="search" id="mc-q" placeholder="Cerca nei ricordi, es. scheda video"><button id="mc-search">Cerca</button></div>
+      <div class="row-btns"><button id="mc-load">Carica le chat</button><button id="mc-start" hidden>Avvia Hindsight</button>
         <button id="mc-forget" disabled>Dimentica le chat selezionate</button></div>
       <div class="prof-msg" id="mc-msg"></div>
       <div class="mc-list"><table class="procs" id="mc-table"></table></div>
@@ -1227,32 +1228,37 @@ async function initGpuProfiles() {
   initGpEditor();
 }
 
-// ----- dimentica chat (Supermemory)
-let mcChats = [], mcSel = new Set(), mcShown = "", mcLoaded = false;
+// ----- dimentica chat (Hindsight)
+let mcChats = [], mcFound = null, mcSel = new Set(), mcShown = "", mcLoaded = false;
 function initForget() {
   const msg = (t, cls) => { const m = $("mc-msg"); m.className = "prof-msg " + (cls ?? ""); m.innerHTML = t; };
   const render = () => {
     const t = $("mc-table");
-    t.innerHTML = mcChats.length
-      ? `<tr><th></th><th>Ultimo salvataggio</th><th>Da</th><th>Prima domanda</th><th class="num">Ricordi</th></tr>` + mcChats.map((c) =>
+    // Con una ricerca si vedono solo le chat trovate, dalla più pertinente, con il ricordo che corrisponde.
+    const rows = mcFound ? mcFound.flatMap((f) => { const c = mcChats.find((x) => x.ids.includes(f.id)); return c ? [{ ...c, trovato: f.testo }] : []; }) : mcChats;
+    t.innerHTML = rows.length
+      ? `<tr><th></th><th>Ultimo salvataggio</th><th>Da</th><th>Prima domanda</th><th class="num">Ricordi</th></tr>` + rows.map((c) =>
         `<tr data-k="${esc(c.key)}" class="${mcShown === c.key ? "sel" : ""}"><td><input type="checkbox" ${mcSel.has(c.key) ? "checked" : ""}></td>
-          <td>${esc(c.quando)}</td><td>${esc(c.da)}${c.in_lavorazione ? ` <span class="help">(in lavorazione)</span>` : ""}</td>
-          <td class="mc-q">${esc(c.primo.length > 110 ? c.primo.slice(0, 109) + "…" : c.primo)}</td><td class="num">${c.ricordi}</td></tr>`).join("")
+          <td>${esc(c.quando)}</td><td>${esc(c.da)}</td>
+          <td class="mc-q">${esc(c.primo.length > 110 ? c.primo.slice(0, 109) + "…" : c.primo)}${c.trovato ? `<div class="help">${esc(c.trovato)}</div>` : ""}</td><td class="num">${c.ricordi}</td></tr>`).join("")
       : "";
     t.querySelectorAll("tr[data-k]").forEach((r) => r.addEventListener("click", (e) => {
       const k = r.dataset.k;
       if (e.target.type === "checkbox") { e.target.checked ? mcSel.add(k) : mcSel.delete(k); }
       else { mcShown = k; const c = mcChats.find((x) => x.key === k); const p = $("mc-preview"); p.hidden = !c; p.textContent = c ? c.testo : ""; }
-      const b = $("mc-forget"); b.disabled = !mcSel.size; b.dataset.armed = ""; b.classList.remove("primary");
-      b.textContent = mcSel.size ? `Dimentica ${mcSel.size} chat` : "Dimentica le chat selezionate";
+      updateForget();
       render();
     }));
   };
+  const updateForget = () => {
+    const b = $("mc-forget"); b.disabled = !mcSel.size; b.dataset.armed = ""; b.classList.remove("primary");
+    b.textContent = mcSel.size ? `Dimentica ${mcSel.size} chat` : "Dimentica le chat selezionate";
+  };
   const load = async () => {
-    msg("Leggo le chat da Supermemory…");
+    msg("Leggo le chat da Hindsight…");
     $("mc-load").disabled = true;
     try {
-      mcLoaded = true;
+      mcLoaded = true; mcFound = null; $("mc-q").value = "";
       mcChats = await api.invoke("memchat_list");
       const keys = new Set(mcChats.map((c) => c.key));
       mcSel = new Set([...mcSel].filter((k) => keys.has(k)));
@@ -1265,9 +1271,26 @@ function initForget() {
     } finally { $("mc-load").disabled = false; render(); }
   };
   $("mc-load").addEventListener("click", load);
+  const search = async () => {
+    const q = $("mc-q").value.trim();
+    if (!q) { mcFound = null; msg(mcChats.length ? `${mcChats.length} chat salvate.` : "", "ok"); return render(); }
+    msg("Cerco nei ricordi…"); $("mc-search").disabled = true;
+    try {
+      const found = await api.invoke("memchat_search", { query: q });
+      mcFound = found.filter((f) => mcChats.some((c) => c.ids.includes(f.id)));
+      // Restano selezionate solo le chat visibili: non si cancella nulla che non si vede.
+      const seen = new Set(mcChats.filter((c) => mcFound.some((f) => c.ids.includes(f.id))).map((c) => c.key));
+      mcSel = new Set([...mcSel].filter((k) => seen.has(k)));
+      updateForget();
+      msg(mcFound.length ? `${mcFound.length} chat trovate. Svuota la ricerca per rivederle tutte.` : "Nessuna chat trovata.", "ok");
+    } catch (e) { msg(esc(String(e)), "bad"); }
+    finally { $("mc-search").disabled = false; render(); }
+  };
+  $("mc-search").addEventListener("click", search);
+  $("mc-q").addEventListener("search", search);
   $("mc-start").addEventListener("click", async () => {
-    msg("Avvio Supermemory…"); $("mc-start").disabled = true;
-    try { await api.invoke("supermemory_start"); await load(); } catch (e) { msg(esc(String(e)), "bad"); }
+    msg("Avvio Hindsight…"); $("mc-start").disabled = true;
+    try { await api.invoke("hindsight_start"); await load(); } catch (e) { msg(esc(String(e)), "bad"); }
     finally { $("mc-start").disabled = false; }
   });
   $("mc-forget").addEventListener("click", async () => {
@@ -1286,15 +1309,15 @@ function initForget() {
       b.dataset.armed = ""; b.classList.remove("primary"); b.textContent = "Dimentica le chat selezionate";
       await load();
       msg([`Fatto: ${r.cancellati} documenti cancellati.`,
-        r.occupati ? `${r.occupati} sono ancora in lavorazione e non si possono cancellare adesso: riprova tra qualche minuto.` : "",
+        r.lavori ? `Hindsight ha ancora ${r.lavori} lavori in corso: se una di queste chat era tra quelle in lettura può ricomparire. Quando ha finito, ricarica l'elenco e controlla.` : "",
         r.errori.length ? `Errori: ${esc(r.errori.slice(0, 3).join(" · "))}` : "",
-        "Da sapere: se la chat è ancora aperta, il prossimo messaggio viene salvato di nuovo, quindi chiudila. Se lo stesso fatto è stato detto in un'altra chat, Supermemory lo ricorda da lì. Hermes e Claude hanno anche le loro note personali: se in quella chat hanno scritto lì qualcosa, chiedi a loro di toglierlo.",
+        "Da sapere: se la chat è ancora aperta, il prossimo messaggio viene salvato di nuovo, quindi chiudila. Se lo stesso fatto è stato detto in un'altra chat, Hindsight lo ricorda da lì. Hermes e Claude hanno anche le loro note personali: se in quella chat hanno scritto lì qualcosa, chiedi a loro di toglierlo.",
       ].filter(Boolean).join("<br>"), r.errori.length ? "bad" : "ok");
     } catch (e) { msg(esc(String(e)), "bad"); b.disabled = false; }
   });
   mcLoaded = false;
   window.mcLoad = load;
-  if (regTab === "ia" && sysCaps?.supermemory !== false) load();
+  if (regTab === "ia" && sysCaps?.hindsight !== false) load();
 }
 
 // ----- editor dei profili GPU (curva a undervolt, memorie, limite di potenza)
@@ -1679,7 +1702,7 @@ async function applyCaps() {
   off("sec-modes", ai ? "" : "Per usare le modalità serve un programma per i modelli locali: <b>Unsloth Studio</b>, <b>Ollama</b> o <b>LM Studio</b>. Installane uno e riapri l'app: le modalità si attivano da sole.");
   const nv = c.nvidia ? "" : "Disponibile solo con schede video <b>NVIDIA</b>.";
   for (const id of ["sec-gpu", "sec-gp", "sec-vf"]) off(id, nv);
-  off("sec-forget", c.supermemory ? "" : "Serve <b>Supermemory</b> installato in locale (cartella .supermemory nella cartella utente): qui si cancellano le chat che ha salvato.");
+  off("sec-forget", c.hindsight ? "" : "Serve <b>Hindsight</b> installato in locale (cartella hindsight nella cartella utente): qui si cancellano le chat che ha salvato.");
   if (c.nvidia && !c.afterburner) { $("gp-import").disabled = true; $("gp-import").title = "MSI Afterburner non è installato o non ha profili salvati"; }
   if (!modeState?.preset_file) $("ia-import").hidden = true;
   $("sec-nocaps").hidden = true;
