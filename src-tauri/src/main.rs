@@ -426,6 +426,12 @@ async fn modes_models(app: tauri::AppHandle) -> Result<ModelsOut, String> {
     Ok(ModelsOut { modes: modes_get(), loaded })
 }
 
+/// Solo i modelli caricati ora: lettura leggera per il riquadro della dashboard.
+#[tauri::command]
+async fn modes_loaded() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(profiles::loaded_models).await.unwrap_or_default()
+}
+
 #[tauri::command]
 fn modes_set_ia(preset: Option<String>, model: Option<String>, engine: Option<String>, app: tauri::AppHandle) -> Result<ModesOut, String> {
     profiles::set_ia_choice(preset, model, engine)?;
@@ -982,7 +988,6 @@ fn main() {
                 show_main(app.handle());
             }
 
-            luci::load_off();
             keyboard::start();
             luci::start();
             ram::start(luci::visible(luci::load()).ram);
@@ -1230,6 +1235,7 @@ fn main() {
             modes_import,
             system_caps,
             modes_models,
+            modes_loaded,
             modes_set_gpu_auto,
             fans_get,
             fans_save,
@@ -1251,8 +1257,8 @@ fn main() {
             luci::luci_get,
             luci::luci_save,
             luci::luci_status,
-            luci::luci_off_get,
-            luci::luci_off_set,
+            luci::luci_master_get,
+            luci::luci_master_set,
             ram::ram_status,
             ram::ram_activate
         ])

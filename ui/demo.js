@@ -203,7 +203,7 @@
   const demoFans = { attivo: "Silenzioso", profili: [{ nome: "Silenzioso", ventole: {} }, { nome: "Gaming", ventole: {} }] };
   let demoKb = { gestita: true, attivo: "Gioco", schema: "", profili: [] };
   let demoLuci = { mouse: { gestito: true, effetto: "fisso", colori: ["#ff0000", "", "#00a0ff"], luminosita: 100, velocita: 50 }, scheda: { gestita: true, luminosita: 100, canali: { scheda: { effetto: "fisso", colore: "#ff5000" }, argb1: { effetto: "arcobaleno", colore: "#ffffff" } }, nomi: { argb1: "Ventole e waterblock" } }, ram: { gestita: false, effetto: "fisso", colori: Array(5).fill("#8000ff"), luminosita: 100, velocita: 3 } };
-  let demoLightsOff = false;
+  let demoLights = { spente: false, luminosita: 100, escludi: false };
   let alarmRules = [];
   const alarmState = new Map();
 
@@ -260,6 +260,7 @@
           return { ...demoProfile };
         case "modes_get": return { ...demoModes, running: null };
         case "modes_models": return { ...demoModes, running: null, loaded: demoModes.attiva === "ia" ? [demoModes.ia_modello] : [] };
+        case "modes_loaded": return demoModes.attiva === "ia" ? [demoModes.ia_modello] : [];
         case "modes_import": return { ...demoModes, running: null };
         case "system_caps": return { windows: true, nvidia: true, afterburner: true, studio: true, ollama: true, lmstudio: false, strata: true, hindsight: true };
         case "modes_set_ia": {
@@ -271,7 +272,9 @@
         case "modes_set_gpu_auto": demoModes.gpu_auto = a.enabled; return { ...demoModes, running: null };
         case "fans_get": return JSON.parse(JSON.stringify(demoFans));
         case "fans_save": Object.assign(demoFans, JSON.parse(JSON.stringify(a.config))); return JSON.parse(JSON.stringify(demoFans));
-        case "fans_activate": demoFans.attivo = a.name; return JSON.parse(JSON.stringify(demoFans));
+        case "fans_activate":
+          if (a.name && !demoFans.profili.some((p) => p.nome === a.name)) throw `Profilo ventole "${a.name}" non trovato`;
+          demoFans.attivo = a.name; return JSON.parse(JSON.stringify(demoFans));
         case "gpu_curve_info": {
           const base = (mv) => Math.min(2040, 210 + (mv - 450) * 2.6);
           const prof = (topMv, topMhz) => { const pts = []; for (let mv = 450; mv <= 1150; mv += 6.25) { const eff = Math.min(topMhz, topMhz - (topMv - mv) * 3.1); pts.push({ mv, base: base(mv), offset: Math.max(eff, 210) - base(mv) }); } return pts; };
@@ -291,8 +294,8 @@
         }
         case "gpu_profiles_delete": demoGpu.profili = demoGpu.profili.filter((p) => p.nome !== a.nome); return JSON.parse(JSON.stringify(demoGpu));
         case "gpu_profile_apply": demoGpu.attivo = a.nome; return a.nome ? `${a.nome} applicato: 127 punti della curva, limite di potenza 100% (350 W)` : "Curva di fabbrica ripristinata, limite di potenza 100% (350 W)";
-        case "luci_off_get": return { spente: demoLightsOff, gestite: demoKb.gestita || demoLuci.mouse.gestito || demoLuci.scheda.gestita || demoLuci.ram?.gestita };
-        case "luci_off_set": demoLightsOff = a.spente; return this.invoke("luci_off_get");
+        case "luci_master_get": return { ...demoLights, gestite: demoLuci.scheda.gestita || demoLuci.ram.gestita || (!demoLights.escludi && (demoKb.gestita || demoLuci.mouse.gestito)) };
+        case "luci_master_set": demoLights = { ...a.stato }; return this.invoke("luci_master_get");
         case "luci_get": return structuredClone(demoLuci);
         case "luci_save": demoLuci = structuredClone(a.config); return;
         case "ram_activate": await new Promise((r) => setTimeout(r, 300)); return "luci applicate, 5 LED per modulo";
@@ -304,10 +307,11 @@
         case "keyboard_import": return { 0: "#ff0000", 133: "#00ff00", 140: "#00ff00", 141: "#00ff00", 149: "#00ff00" };
         case "keyboard_boot_color": case "keyboard_asus_service": return;
         case "mode_apply":
+          await new Promise((r) => setTimeout(r, 600));
           demoModes.attiva = a.mode;
           if (a.mode === "gioco") { demoProfile.gpu_locked = false; demoProfile.gpu_mhz = 0; }
           return a.mode === "gioco" ? "Modalità gioco attiva: Hindsight chiuso, modello scaricato, server di Studio chiuso, GPU di nuovo automatica. VRAM liberata 21.4 GB (ora in uso 0.9 GB)."
-            : `${demoModes.ia_modello.split("/").pop()} (${demoModes.ia_preset || "impostazioni di Studio"}) caricato: i modelli locali sono pronti.`;
+            : `Modalità IA attiva: ${demoModes.ia_modello.split("/").pop()} (${demoModes.ia_preset || "impostazioni di Studio"}) caricato, Hindsight pronto.`;
       }
     },
     async listen(ev, fn) {

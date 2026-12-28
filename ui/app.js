@@ -155,7 +155,7 @@ const sensorsOf = (hwId) => catalog.sensors.filter((s) => s.hw === hwId);
 const hwOfKind = (kind) => catalog.hardware.filter((h) => h.kind === kind && catalog.sensors.some((s) => s.hw === h.id));
 
 function watchedIds() {
-  return new Set([...pins.map((p) => p.id).filter((id) => id !== LIGHTS_PIN), ...expanded]);
+  return new Set([...pins.map((p) => p.id).filter((id) => !isControlPin(id)), ...expanded]);
 }
 async function ensureSeries(ids) {
   const missing = ids.filter((id) => !series.has(id));
@@ -675,6 +675,8 @@ function renderDashboard() {
   } else {
     html += `<div class="tiles" id="tiles">` + pins.map((p, i) => {
       if (p.id === LIGHTS_PIN) return lightsTile(p, i);
+      if (p.id === MODE_PIN) return modeTile(p, i);
+      if (p.id === FAN_PIN) return fanTile(p, i);
       const m = metaById.get(p.id), h = m && hwById.get(m.hw);
       const col = tileColor(p, h);
       return `<div class="tile${p.chart ? " wide" : ""}${col ? " tinted" : ""}${colorOpen === i || alarmOpen === i ? " menu-open" : ""}${alarmStatus.get(p.id)?.active ? (alarmStatus.get(p.id).snoozed_until ? " snoozed" : " alarming") : ""}" data-i="${i}" data-id="${esc(p.id)}"${col ? ` style="--tint:${col}"` : ""}>
@@ -687,7 +689,7 @@ function renderDashboard() {
     }).join("") + `</div>`;
   }
   view.innerHTML = html;
-  view.querySelectorAll(".tile:not(.lights)").forEach((t) => {
+  view.querySelectorAll(".tile:not(.lights, .mode, .fans)").forEach((t) => {
     cells.set(t.dataset.id, { big: t.querySelector(".big"), mm: t.querySelector(".mm") });
     const c = t.querySelector("canvas");
     if (c) charts.push({ canvas: c, id: t.dataset.id });
@@ -708,11 +710,16 @@ function bindTiles() {
   const tiles = $("tiles");
   if (!tiles) return;
   if (tiles.querySelector(".lights")) lightsRefresh();
+  if (tiles.querySelector(".mode")) modeTileInit(tiles);
+  if (tiles.querySelector(".fans")) fanTileInit(tiles);
   tiles.addEventListener("click", (e) => {
     const tile = e.target.closest(".tile");
     if (!tile) return;
     const i = Number(tile.dataset.i);
     if (e.target.closest(".lights-btn")) { lightsToggle(); return; }
+    if (e.target.closest(".mode-switch")) { modeToggle(); return; }
+    if (e.target.closest(".fan-next")) { fanNext(); return; }
+    if (e.target.closest(".mode-load")) { runMode("ia"); return; }
     const sw = e.target.closest(".sw");
     if (e.target.closest(".t-color")) { colorOpen = colorOpen === i ? -1 : i; alarmOpen = -1; renderView(); return; }
     if (e.target.closest(".t-alarm")) { alarmOpen = alarmOpen === i ? -1 : i; colorOpen = -1; renderView(); return; }
@@ -1041,6 +1048,104 @@ function showRegTab() {
 }
 
 // ------------------------------------------------------------------ profili d'uso
+// Nella dashboard la modalità d'uso è un riquadro con un nome riservato, come le luci.
+const MODE_PIN = "@modalita";
+const FAN_PIN = "@ventole";
+const isControlPin = (id) => [LIGHTS_PIN, MODE_PIN, FAN_PIN].includes(id);
+let modeMsg = null, modeReload = false, modeReadAt = 0;
+const modeRunning = () => ["ia", "gioco"].find((m) => m === (modeBusy ?? modeState?.running));
+
+/** Applica la modalità gioco o IA, da Regolazioni o dalla dashboard. */
+async function runMode(mode) {
+  if (modeBusy || modeState?.running) return;
+  modeBusy = mode; profMsg = null; modeMsg = null; modeReload = false;
+  modeMsgShow(); updateProfiles();
+  try { modeMsg = { t: await api.invoke("mode_apply", { mode }), ok: true }; }
+  catch (e) { modeMsg = { t: String(e), ok: false }; }
+  modeBusy = null;
+  modeMsgShow();
+  await loadProfiles();
+  await refreshIaModels(false);
+}
+function modeMsgShow() {
+  const m = $("mode-msg"); if (!m) return;
+  m.className = "prof-msg" + (modeMsg ? modeMsg.ok ? " ok" : " bad" : "");
+  m.textContent = modeMsg?.t ?? "";
+}
+/** Stella accanto al titolo di una sezione, per mettere il suo riquadro nella dashboard. */
+function initPinStar(btn, id) {
+  const show = () => { const on = pins.some((p) => p.id === id); btn.textContent = on ? "★" : "☆"; btn.classList.toggle("on", on); };
+  btn.addEventListener("click", () => { togglePin(id); show(); });
+  show();
+}
+
+/** Riquadro di comando: intestazione comune a modalità d'uso e ventole; `body` è il contenuto. */
+function controlTile(p, i, cls, name, sub, bigHint, body, always = false) {
+  const col = tileColor(p, null);
+  return `<div class="tile ${cls}${p.chart ? " wide" : ""}${col ? " tinted" : ""}${colorOpen === i ? " menu-open" : ""}" data-i="${i}" data-id="${p.id}"${col ? ` style="--tint:${col}"` : ""}>
+    <div class="th"><div class="names"><div class="name">${name}</div>${p.chart || always ? `<div class="hwname">${sub}</div>` : ""}</div>
+      <div class="acts"><button class="icon t-color" title="Colore del riquadro"><span class="dot"></span></button><button class="icon t-chart ${p.chart ? "on" : ""}" title="${p.chart ? "Riquadro piccolo" : bigHint}">${p.chart ? "⤡" : "⤢"}</button><button class="icon t-del" title="Togli dalla dashboard">✕</button></div></div>
+    ${colorOpen === i ? colorMenu(p) : ""}
+    ${body}</div>`;
+}
+function modeTile(p, i) {
+  return controlTile(p, i, "mode", "Modalità IA", "Se la spegni passi alla modalità gioco", "Riquadro grande, con la scelta del modello", `
+    <button class="mode-switch" role="switch"><span class="knob"></span><span class="lbl"></span></button>
+    ${p.chart ? `<label class="mode-pick">Modello <select class="mode-sel"></select></label><button class="mode-load" hidden>Carica questo modello</button><div class="mode-note"></div>` : ""}`);
+}
+function modeTileShow() {
+  const tile = document.querySelector(".tile.mode"); if (!tile) return;
+  const run = modeRunning(), on = iaLoaded.length > 0;
+  const noAi = sysCaps && !(sysCaps.studio || sysCaps.ollama || sysCaps.lmstudio);
+  const sw = tile.querySelector(".mode-switch");
+  const shown = run ? run === "ia" : on;
+  sw.classList.toggle("on", shown);
+  sw.classList.toggle("busy", !!run);
+  sw.setAttribute("aria-checked", String(shown));
+  sw.disabled = !!run || !!modeBusy || !modeState || !!noAi;
+  sw.querySelector(".lbl").textContent = run === "ia" ? "Accendo…" : run ? "Spengo…" : on ? "Accesa" : "Spenta";
+  sw.title = noAi ? "Serve Unsloth Studio, Ollama o LM Studio" : (run && modeState?.fase) || modeMsg?.t || (on ? "Passa alla modalità gioco" : "Accendi la modalità IA");
+  const sel = tile.querySelector(".mode-sel"); if (!sel || !modeState) return;
+  if (document.activeElement !== sel) { const o = iaOptions(); sel.innerHTML = o.html; sel.value = o.cur; }
+  sel.disabled = !!run || !!noAi;
+  tile.querySelector(".mode-load").hidden = !(modeReload && on && !run);
+  const n = tile.querySelector(".mode-note");
+  n.className = "mode-note" + (!run && modeMsg && !modeMsg.ok ? " bad" : "");
+  n.textContent = noAi ? "Serve Unsloth Studio, Ollama o LM Studio." : run ? modeState.fase ?? "" : modeMsg?.t ?? (on ? `Caricato: ${iaLoaded.map(modelName).join(", ")}` : "");
+  n.title = n.textContent;
+}
+/** Legge quali modelli sono caricati, al massimo una volta al minuto. */
+async function modeTileRead() {
+  if (Date.now() - modeReadAt < 60000 || modeRunning() || !document.querySelector(".tile.mode") || document.visibilityState !== "visible") return;
+  modeReadAt = Date.now();
+  const l = await api.invoke("modes_loaded").catch(() => null);
+  if (!l || modeRunning()) return;
+  // Caricati o scaricati fuori dall'app: l'ultimo messaggio non vale più.
+  if (l.join() !== iaLoaded.join()) modeMsg = null;
+  iaLoaded = l;
+  modeTileShow();
+}
+setInterval(modeTileRead, 15000);
+/** Collega la tendina e legge lo stato. */
+async function modeTileInit(tiles) {
+  tiles.querySelector(".mode-sel")?.addEventListener("change", async (e) => {
+    const sel = e.target;
+    try { await chooseIa(sel.value); modeReload = true; modeMsg = null; }
+    catch (err) { modeMsg = { t: String(err), ok: false }; }
+    sel.blur();
+    modeTileShow();
+  });
+  modeTileShow();
+  if (!sysCaps || !modeState) {
+    [sysCaps, modeState] = await Promise.all([api.invoke("system_caps").catch(() => null), api.invoke("modes_get").catch(() => modeState)]);
+    modeTileShow();
+  }
+  modeTileRead();
+}
+function modeToggle() {
+  if (!iaLoaded.length && !modeState?.ia_modello) { modeMsg = { t: "Scegli prima il modello.", ok: false }; modeTileShow(); return; }
+  runMode(iaLoaded.length ? "gioco" : "ia");
+}
 let profState = null, modeState = null, modeBusy = null, profMsg = null;
 async function loadProfiles() {
   [profState, modeState] = await Promise.all([api.invoke("profiles_state").catch(() => null), api.invoke("modes_get").catch(() => null)]);
@@ -1048,7 +1153,7 @@ async function loadProfiles() {
 }
 function renderProfiles() {
   view.innerHTML = `<section class="card" id="sec-nocaps" hidden><div class="card-head"><h2>Su questo PC</h2></div><div class="help" id="caps-info"></div></section>
-    <section class="card" id="sec-modes"><div class="card-head"><h2>Modalità d'uso</h2></div>
+    <section class="card" id="sec-modes"><div class="card-head"><h2>Modalità d'uso</h2><button class="icon" id="mode-pin" title="Aggiungi/togli dalla dashboard"></button></div>
       <div class="modes">
         <button class="mode-btn" data-mode="gioco"><b>Modalità gioco</b><span>Scarica il modello LLM e libera la VRAM; la GPU torna alle frequenze automatiche.</span></button>
         <button class="mode-btn" data-mode="ia"><b>Modalità IA</b><span id="ia-sub">Accende Unsloth Studio e Hindsight e carica il modello scelto qui sotto.</span></button>
@@ -1063,7 +1168,7 @@ function renderProfiles() {
       <div class="help" id="ia-info"></div>
       <div class="prof-msg" id="ia-msg"></div>
       <p class="help">La modalità IA accende, se è spento, il programma del modello scelto (Unsloth Studio senza finestra, Ollama o il server di LM Studio)
-        e Hindsight se è installato, poi carica il modello. Un modello di Unsloth Studio usa le impostazioni salvate nel suo ingranaggio; una configurazione
+        e carica il modello; intanto avvia Hindsight, se è installato. È attiva quando sono pronti tutti e due; se Hindsight non parte, il modello resta attivo. Un modello di Unsloth Studio usa le impostazioni salvate nel suo ingranaggio; una configurazione
         (importata da profiles.json di local-llm) aggiunge le sue: quantizzazione, contesto, cache KV, argomenti di llama.cpp. Se è caricato un altro modello chiede prima di sostituirlo.
         Se nell'ingranaggio di Studio il motore è <b>Strata</b> (o la configurazione ha <code>"engine": "strata"</code>), il modello viene caricato con Strata:
         valgono variante e contesto, le opzioni di llama.cpp vengono lasciate da parte.
@@ -1102,7 +1207,7 @@ function renderProfiles() {
         Scrivi un valore solo se vuoi una frequenza più bassa di quella del profilo.</p>
       <div class="prof-msg" id="gpu-msg"></div>
     </section>
-    <section class="card" id="sec-fans"><div class="card-head"><h2>Ventole</h2></div>
+    <section class="card" id="sec-fans"><div class="card-head"><h2>Ventole</h2><button class="icon" id="fan-pin" title="Aggiungi/togli dalla dashboard"></button></div>
       <div class="fan-btns" id="fan-btns"></div>
       <div class="prof-msg bad" id="fan-err"></div>
       <div class="fan-edit-head">
@@ -1163,14 +1268,11 @@ function renderProfiles() {
   buildRegTabs();
   const say = (id, t, ok) => { const m = $(id); m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; };
   view.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", async () => {
-    if (modeBusy) return;
-    modeBusy = b.dataset.mode; profMsg = null; updateProfiles();
-    try { say("mode-msg", await api.invoke("mode_apply", { mode: modeBusy }), true); }
-    catch (e) { say("mode-msg", String(e), false); }
-    modeBusy = null;
-    await loadProfiles();
-    await refreshIaModels(false);
+    await runMode(b.dataset.mode);
   }));
+  initPinStar($("mode-pin"), MODE_PIN);
+  initPinStar($("fan-pin"), FAN_PIN);
+  modeMsgShow();
   $("gpu-btn").addEventListener("click", async () => {
     if (modeBusy) return;
     modeBusy = "gpu"; updateProfiles();
@@ -1189,10 +1291,7 @@ function renderProfiles() {
     catch (e) { say("gpu-msg", String(e), false); }
   });
   $("ia-pick").addEventListener("change", async (e) => {
-    const v = e.target.value;
-    const rest = v.slice(2), cut = rest.indexOf(":");
-    const arg = v.startsWith("p:") ? { preset: rest, model: null, engine: null } : { preset: null, engine: rest.slice(0, cut), model: rest.slice(cut + 1) };
-    try { modeState = await api.invoke("modes_set_ia", arg); say("ia-msg", "Scelta salvata: la usa la prossima modalità IA.", true); renderIaPick(); }
+    try { await chooseIa(e.target.value); say("ia-msg", "Scelta salvata: la usa la prossima modalità IA.", true); renderIaPick(); }
     catch (err) { say("ia-msg", String(err), false); renderIaPick(); }
   });
   $("ia-refresh").addEventListener("click", () => refreshIaModels(true));
@@ -1450,45 +1549,127 @@ function renderGpuProfiles() {
 }
 
 // ------------------------------------------------------------------ ventole
-let fanCfg = { attivo: "", profili: [] }, fanEdit = null, fanLive = [];
+let fanCfg = { attivo: "", profili: [] }, fanEdit = null;
+// Profili presenti su disco e nomi di quelli con modifiche non ancora salvate.
+let fanSaved = [], fanDirty = new Set(), fanLoaded = false, fanErr = "";
 const DEFAULT_POINTS = [[30, 25], [50, 35], [65, 55], [75, 80], [85, 100]];
 function fanControls() { return (catalog.sensors ?? []).filter((m) => m.category === "Control"); }
 function tempSensors() { return (catalog.sensors ?? []).filter((m) => m.category === "Temperature"); }
 function sensorLabel(m) { const h = hwById.get(m.hw); return `${h ? h.name + " · " : ""}${m.name}`; }
+/** Configurazione arrivata dall'app: sostituisce quella in memoria tranne i profili che si stanno modificando. */
+function fansLoaded(cfg) {
+  const old = fanCfg;
+  fanCfg = cfg; fanLoaded = true;
+  fanSaved = cfg.profili.map((p) => p.nome);
+  for (const nome of fanDirty) {
+    const mine = old.profili.find((p) => p.nome === nome), i = cfg.profili.findIndex((p) => p.nome === nome);
+    if (!mine) continue;
+    if (i >= 0) cfg.profili[i] = mine; else cfg.profili.push(mine);
+  }
+  renderFanButtons();
+  // Il profilo in modifica non c'è più: se ne sceglie un altro, altrimenti i pulsanti non avrebbero effetto.
+  if (!cfg.profili.some((p) => p.nome === fanEdit)) { fanEdit = cfg.attivo || cfg.profili[0]?.nome || null; renderFanEditor(); }
+  fanTileShow();
+}
+async function fanActivate(nome) {
+  try { fansLoaded(await api.invoke("fans_activate", { name: nome })); fanErr = ""; }
+  catch (e) { fanErr = String(e); if ($("fan-err")) $("fan-err").textContent = fanErr; fanTileShow(); }
+}
+const fanLabel = (nome) => nome || "Automatiche (BIOS)";
+function fanTile(p, i) {
+  return controlTile(p, i, "fans", "Ventole", "Profilo attivo", "Riquadro grande, con la scelta del profilo", p.chart
+    ? `<label class="mode-pick">Profilo <select class="fan-sel"></select></label><div class="mode-note bad fan-tile-err" hidden></div><div class="fan-tile-list"></div>`
+    : `<button class="fan-next"></button>`);
+}
+function fanTileShow() {
+  const tile = document.querySelector(".tile.fans"); if (!tile) return;
+  const names = ["", ...fanSaved], next = tile.querySelector(".fan-next"), sel = tile.querySelector(".fan-sel");
+  if (next) {
+    next.textContent = fanLabel(fanCfg.attivo);
+    next.disabled = !fanLoaded || names.length < 2;
+    next.classList.toggle("bad", !!fanErr);
+    next.title = fanErr || (names.length < 2 ? "Crea un profilo in Regolazioni > Raffreddamento" : `Passa a: ${fanLabel(names[(names.indexOf(fanCfg.attivo) + 1) % names.length])}`);
+  }
+  if (sel) {
+    if (document.activeElement !== sel) {
+      sel.innerHTML = names.map((n) => `<option value="${esc(n)}">${esc(fanLabel(n))}</option>`).join("");
+      sel.value = fanCfg.attivo;
+    }
+    sel.disabled = !fanLoaded;
+    const err = tile.querySelector(".fan-tile-err");
+    err.hidden = !fanErr; err.textContent = fanErr;
+  }
+}
+/** Velocità attuali nel riquadro grande, aggiornate a ogni lettura. */
+function fanTileLive(s) {
+  if (fanErr !== (s.fan_error ?? "")) { fanErr = s.fan_error ?? ""; fanTileShow(); }
+  const list = document.querySelector(".fan-tile-list"); if (!list) return;
+  list.innerHTML = fanControls().map((m) => {
+    const v = valueOf(m.id), st = (s.fans ?? []).find((f) => f.id === m.id);
+    return `<div><span>${esc(m.name)}</span><b>${Number.isFinite(v) ? Math.round(v) + "%" : "–"}</b><small>${st?.temp != null ? `${st.temp.toFixed(0)} °C` : ""}</small></div>`;
+  }).join("");
+}
+function fanNext() {
+  const names = ["", ...fanSaved];
+  fanActivate(names[(names.indexOf(fanCfg.attivo) + 1) % names.length]);
+}
+async function fanTileInit(tiles) {
+  tiles.querySelector(".fan-sel")?.addEventListener("change", (e) => { const v = e.target.value; e.target.blur(); fanActivate(v); });
+  fanTileShow();
+  if (!fanLoaded) { const c = await api.invoke("fans_get").catch(() => null); if (c) fansLoaded(c); }
+}
 async function initFans() {
-  fanCfg = await api.invoke("fans_get").catch(() => ({ attivo: "", profili: [] }));
-  if (!fanCfg.profili.find((p) => p.nome === fanEdit)) fanEdit = fanCfg.attivo || fanCfg.profili[0]?.nome || null;
+  fanDirty.clear();
+  fansLoaded(await api.invoke("fans_get").catch(() => ({ attivo: "", profili: [] })));
   renderFanButtons(); renderFanEditor();
   const say = (t, ok) => { const m = $("fan-msg"); m.className = "prof-msg " + (ok ? "ok" : "bad"); m.textContent = t; };
-  $("fan-prof").addEventListener("change", (e) => { fanEdit = e.target.value; renderFanEditor(); });
+  const saveAll = async () => { const c = await api.invoke("fans_save", { config: fanCfg }); fanDirty.clear(); fansLoaded(c); };
+  const renaming = () => $("fan-prof").parentElement.querySelector("input");
+  $("fan-prof").addEventListener("change", (e) => { renaming()?.remove(); fanEdit = e.target.value; renderFanEditor(); });
+  // Il nome si salva subito, da solo: le modifiche alle curve non ancora salvate restano da salvare.
+  const rename = async (inp) => {
+    const v = inp.value.trim(), prima = fanEdit;
+    const p = fanCfg.profili.find((q) => q.nome === prima);
+    if (!p || v === prima) { inp.remove(); say("", true); return; }
+    if (!v || fanCfg.profili.some((q) => q !== p && q.nome === v)) { say("Nome vuoto o già usato.", false); return; }
+    const set = (da, a) => { p.nome = a; fanEdit = a; if (fanDirty.delete(da)) fanDirty.add(a); };
+    inp.remove(); set(prima, v);
+    try {
+      const disco = await api.invoke("fans_get"), q = disco.profili.find((x) => x.nome === prima);
+      if (q) q.nome = v; else disco.profili.push({ nome: v, ventole: {} });
+      if (disco.attivo === prima) disco.attivo = v;
+      fansLoaded(await api.invoke("fans_save", { config: disco }));
+      say(fanDirty.has(v) ? "Rinominato. Le modifiche alle ventole sono ancora da salvare." : "Rinominato.", true);
+    } catch (e) { set(v, prima); say(`Nome non cambiato: ${e}`, false); }
+    renderFanEditor();
+  };
   $("fan-new").addEventListener("click", () => {
     let n = 1; while (fanCfg.profili.some((p) => p.nome === `Profilo ${n}`)) n++;
-    fanCfg.profili.push({ nome: `Profilo ${n}`, ventole: {} });
+    renaming()?.remove();
+    fanCfg.profili.push({ nome: `Profilo ${n}`, ventole: {} }); fanDirty.add(`Profilo ${n}`);
     fanEdit = `Profilo ${n}`; renderFanEditor(); say("Nuovo profilo: scegli le ventole e salva.", true);
   });
   $("fan-ren").addEventListener("click", () => {
     const p = fanCfg.profili.find((q) => q.nome === fanEdit); if (!p) return;
-    const box = $("fan-prof").parentElement;
-    if (box.querySelector("input")) return;
+    if (renaming()) { rename(renaming()); return; }
     const inp = document.createElement("input"); inp.type = "text"; inp.value = p.nome; inp.className = "fan-name";
-    box.appendChild(inp); inp.focus();
+    $("fan-prof").parentElement.appendChild(inp); inp.focus(); inp.select();
+    say("Scrivi il nome nuovo, poi Invio o di nuovo Rinomina.", true);
     inp.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter") return;
-      const v = inp.value.trim();
-      if (!v || fanCfg.profili.some((q) => q !== p && q.nome === v)) { say("Nome vuoto o già usato.", false); return; }
-      if (fanCfg.attivo === p.nome) fanCfg.attivo = v;
-      p.nome = v; fanEdit = v; inp.remove(); renderFanEditor(); renderFanButtons(); say("Rinominato: ricordati di salvare.", true);
+      if (e.key === "Enter") rename(inp);
+      if (e.key === "Escape") { inp.remove(); say("", true); }
     });
   });
   $("fan-del").addEventListener("click", async () => {
     if (!fanEdit) return;
+    renaming()?.remove();
     fanCfg.profili = fanCfg.profili.filter((p) => p.nome !== fanEdit);
     if (fanCfg.attivo === fanEdit) fanCfg.attivo = "";
-    try { fanCfg = await api.invoke("fans_save", { config: fanCfg }); fanEdit = fanCfg.profili[0]?.nome ?? null; renderFanButtons(); renderFanEditor(); say("Profilo eliminato.", true); }
+    try { await saveAll(); fanEdit = fanCfg.profili[0]?.nome ?? null; renderFanEditor(); say("Profilo eliminato.", true); }
     catch (e) { say(String(e), false); }
   });
   $("fan-save").addEventListener("click", async () => {
-    try { fanCfg = await api.invoke("fans_save", { config: fanCfg }); renderFanButtons(); renderFanEditor(); say(fanCfg.attivo === fanEdit ? "Salvato e applicato." : "Salvato. Premi il bottone del profilo per attivarlo.", true); }
+    try { await saveAll(); renderFanEditor(); say(fanCfg.attivo === fanEdit ? "Salvato e applicato." : "Salvato. Premi il bottone del profilo per attivarlo.", true); }
     catch (e) { say(String(e), false); }
   });
 }
@@ -1500,12 +1681,9 @@ function refreshFanEditor() {
 }
 function renderFanButtons() {
   const box = $("fan-btns"); if (!box) return;
-  const items = [{ nome: "", label: "Automatiche (BIOS)" }, ...fanCfg.profili.map((p) => ({ nome: p.nome, label: p.nome }))];
+  const items = [{ nome: "", label: "Automatiche (BIOS)" }, ...fanSaved.map((nome) => ({ nome, label: nome }))];
   box.innerHTML = items.map((i) => `<button class="mode-btn small ${fanCfg.attivo === i.nome ? "on" : ""}" data-fan="${esc(i.nome)}"><b>${esc(i.label)}</b></button>`).join("");
-  box.querySelectorAll("[data-fan]").forEach((b) => b.addEventListener("click", async () => {
-    try { fanCfg = await api.invoke("fans_activate", { name: b.dataset.fan }); renderFanButtons(); }
-    catch (e) { $("fan-err").textContent = String(e); }
-  }));
+  box.querySelectorAll("[data-fan]").forEach((b) => b.addEventListener("click", () => fanActivate(b.dataset.fan)));
 }
 function renderFanEditor() {
   const sel = $("fan-prof"); if (!sel) return;
@@ -1537,6 +1715,9 @@ function renderFanEditor() {
   }).join("");
   const sync = (row) => {
     const id = row.dataset.ctrl;
+    // Il profilo si cerca ogni volta: la configurazione può essere stata riletta nel frattempo.
+    const prof = fanCfg.profili.find((p) => p.nome === fanEdit); if (!prof) return;
+    fanDirty.add(prof.nome);
     if (!row.querySelector(".fan-on").checked) { delete prof.ventole[id]; row.classList.add("off"); return; }
     row.classList.remove("off");
     const ts = [...row.querySelectorAll(".pt-t")].map((x) => +x.value), vs = [...row.querySelectorAll(".pt-v")].map((x) => +x.value);
@@ -1571,6 +1752,7 @@ function drawFanCurve(id) {
     <text x="2" y="14" class="tk">100%</text><polyline points="${line}" class="fan-line"/>${pts.map((p) => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="2.5" class="fan-pt"/>`).join("")}${mark}`;
 }
 function updateFansLive(s) {
+  fanTileLive(s);
   if (activeTab !== "profiles" || !$("fan-list")) return;
   $("fan-err").textContent = s.fan_error ?? "";
   for (const el of document.querySelectorAll("[data-now]")) {
@@ -1656,12 +1838,14 @@ function drawVf() {
   ].filter(Boolean).join("<br>");
 }
 function updateProfiles(fillInputs) {
+  modeTileShow();
   if (activeTab !== "profiles" || !$("gpu-btn")) return;
   const busy = modeBusy ?? modeState?.running;
   view.querySelectorAll("[data-mode]").forEach((b) => {
     const m = b.dataset.mode;
     // Lo stato segue la realtà: IA se un modello è caricato, gioco solo se l'hai avviata e non c'è un modello.
-    const eff = iaLoaded.length ? "ia" : modeState?.attiva === "gioco" ? "gioco" : "";
+    // Durante l'avvio la modalità IA non è ancora attiva: mancano il modello o Hindsight.
+    const eff = busy === "ia" ? "" : iaLoaded.length ? "ia" : modeState?.attiva === "gioco" ? "gioco" : "";
     b.classList.toggle("on", eff === m);
     b.classList.toggle("busy", busy === m);
     b.disabled = !!busy;
@@ -1732,28 +1916,19 @@ async function refreshIaModels(loud) {
 }
 const ENGINE = { studio: "Unsloth Studio", ollama: "Ollama", lmstudio: "LM Studio", strata: "Strata" };
 const eng = (m) => m || "studio";
+const modelName = (id) => (modeState?.modelli ?? []).find((x) => x.path === id || x.model_id === id)?.nome ?? id;
+/** Salva il modello della modalità IA dal valore scelto in una tendina. */
+async function chooseIa(v) {
+  const rest = v.slice(2), cut = rest.indexOf(":");
+  const arg = v.startsWith("p:") ? { preset: rest, model: null, engine: null } : { preset: null, engine: rest.slice(0, cut), model: rest.slice(cut + 1) };
+  modeState = await api.invoke("modes_set_ia", arg);
+}
 function renderIaPick() {
   const sel = $("ia-pick"); if (!sel || !modeState) return;
-  const presets = modeState.preset ?? [], models = modeState.modelli ?? [];
-  const curEng = eng(modeState.ia_motore);
-  const cur = modeState.ia_preset ? "p:" + modeState.ia_preset : modeState.ia_modello ? `m:${curEng}:${modeState.ia_modello}` : "";
-  const modelName = (id) => models.find((x) => x.path === id || x.model_id === id)?.nome ?? id;
-  let html = cur ? "" : `<option value="" selected>— scegli —</option>`;
-  const values = [];
-  if (presets.length) html += `<optgroup label="Configurazioni (local-llm)">` + presets.map((p) => {
-    values.push("p:" + p.nome);
-    return `<option value="p:${esc(p.nome)}">${esc(p.nome)} · ${esc(p.external ? "Strata, fuori da Studio" : modelName(p.modello))}</option>`; }).join("") + `</optgroup>`;
-  for (const e of Object.keys(ENGINE)) {
-    const list = models.filter((x) => eng(x.motore) === e);
-    if (!list.length) continue;
-    html += `<optgroup label="${ENGINE[e]}${e === "studio" ? " (impostazioni salvate in Studio)" : ""}">` + list.map((x) => {
-      const v = `m:${e}:${x.path}`; values.push(v);
-      return `<option value="${esc(v)}">${esc(x.nome)}${x.formato && x.formato !== e ? ` (${esc(x.formato)})` : ""}</option>`; }).join("") + `</optgroup>`;
-  }
-  if (cur && !values.includes(cur))
-    html = `<option value="${esc(cur)}">${esc(modeState.ia_preset || modeState.ia_modello)}</option>` + html;
+  const { html, cur } = iaOptions();
   if (document.activeElement !== sel) { sel.innerHTML = html; sel.value = cur; }
-  const p = presets.find((x) => x.nome === modeState.ia_preset);
+  const curEng = eng(modeState.ia_motore);
+  const p = (modeState.preset ?? []).find((x) => x.nome === modeState.ia_preset), models = modeState.modelli ?? [];
   const o = modeState.ia_opzioni ?? {};
   // Motore di Studio: "engine" della configurazione, altrimenti quello dell'ingranaggio (repo:variante).
   const motori = modeState.studio_motori ?? {}, mid = String(modeState.ia_modello).toLowerCase();
@@ -1771,6 +1946,27 @@ function renderIaPick() {
   ].filter(Boolean).join("<br>");
   const sub = $("ia-sub");
   if (sub) sub.textContent = cur ? `Carica ${modeState.ia_preset || modelName(modeState.ia_modello)} in ${ENGINE[curEng]}; accende quello che serve.` : "Scegli qui sotto il modello da caricare.";
+}
+/** Voci della tendina dei modelli e valore scelto (Regolazioni e riquadro della dashboard). */
+function iaOptions() {
+  const presets = modeState.preset ?? [], models = modeState.modelli ?? [];
+  const curEng = eng(modeState.ia_motore);
+  const cur = modeState.ia_preset ? "p:" + modeState.ia_preset : modeState.ia_modello ? `m:${curEng}:${modeState.ia_modello}` : "";
+  let html = cur ? "" : `<option value="" selected>— scegli —</option>`;
+  const values = [];
+  if (presets.length) html += `<optgroup label="Configurazioni (local-llm)">` + presets.map((p) => {
+    values.push("p:" + p.nome);
+    return `<option value="p:${esc(p.nome)}">${esc(p.nome)} · ${esc(p.external ? "Strata, fuori da Studio" : modelName(p.modello))}</option>`; }).join("") + `</optgroup>`;
+  for (const e of Object.keys(ENGINE)) {
+    const list = models.filter((x) => eng(x.motore) === e);
+    if (!list.length) continue;
+    html += `<optgroup label="${ENGINE[e]}${e === "studio" ? " (impostazioni salvate in Studio)" : ""}">` + list.map((x) => {
+      const v = `m:${e}:${x.path}`; values.push(v);
+      return `<option value="${esc(v)}">${esc(x.nome)}${x.formato && x.formato !== e ? ` (${esc(x.formato)})` : ""}</option>`; }).join("") + `</optgroup>`;
+  }
+  if (cur && !values.includes(cur))
+    html = `<option value="${esc(cur)}">${esc(modeState.ia_preset || modeState.ia_modello)}</option>` + html;
+  return { html, cur };
 }
 
 // Profili GPU, ventole e modalita' salvati nel backup (assenti nei backup precedenti alla 0.10.3).
@@ -1949,10 +2145,15 @@ $("upd-badge").addEventListener("click", () => setTab("settings"));
   renderView();
   api.listen("sample", (ev) => onSample(ev.payload));
   api.listen("profiles", (ev) => { profState = ev.payload; updateProfiles(); });
-  api.listen("modes", (ev) => { modeState = ev.payload; updateProfiles(); });
+  api.listen("modes", (ev) => {
+    const was = modeState?.running;
+    modeState = ev.payload; updateProfiles();
+    // Finita una modalità avviata dalla tray: si rilegge cosa è caricato.
+    if (was && !modeState.running && !modeBusy) refreshIaModels(false);
+  });
   api.listen("gpu-profiles", (ev) => { gpCfg = ev.payload; renderGpuProfiles(); });
   api.listen("luci", (ev) => luciLoaded(ev.payload));
-  api.listen("luci-spente", (ev) => lightsLoaded(ev.payload));
+  api.listen("luci-comando", (ev) => lightsLoaded(ev.payload));
   api.listen("keyboard", (ev) => kbLoaded(ev.payload));
-  api.listen("fans", (ev) => { fanCfg = ev.payload; renderFanButtons(); });
+  api.listen("fans", (ev) => fansLoaded(ev.payload));
 })();

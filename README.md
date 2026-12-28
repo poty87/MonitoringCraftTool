@@ -98,7 +98,7 @@ limite di potenza. Si possono anche importare da Afterburner, che poi non serve 
 La pagina **Regolazioni** ha quattro schede: **Overclock GPU** (profili, curva, frequenze fisse), **Raffreddamento** (ventole), **IA locale** (modalità gioco e IA) e **Luci** (tastiera, mouse e scheda madre). Modalità, GPU e ventole sono anche nel menu dell'icona nella barra di sistema:
 
 - **Modalità IA**: accende, se sono spenti, il server di Unsloth Studio senza finestra
-  (`%USERPROFILE%\.unsloth\studio\...\unsloth.exe studio --api-only`) e Hindsight (`%USERPROFILE%\hindsight\avvia.ps1`), poi carica il modello scelto
+  (`%USERPROFILE%\.unsloth\studio\...\unsloth.exe studio --api-only`) e carica il modello scelto
   nella scheda. L'elenco dei modelli installati arriva da Studio; si può scegliere un modello (con le impostazioni
   salvate nel suo ingranaggio) oppure una configurazione importata da `profiles.json` di local-llm (quantizzazione,
   contesto, cache KV, argomenti di llama.cpp). Se è caricato un altro modello chiede prima di sostituirlo.
@@ -109,10 +109,14 @@ La pagina **Regolazioni** ha quattro schede: **Overclock GPU** (profili, curva, 
   se non indicata; registro in `%APPDATA%\MonitoringCraftTool\local-llm.log`).
   Serve la chiave API di Studio nella variabile utente `UNSLOTH_API_KEY`. Si possono scegliere anche i modelli di
   **Ollama** (avviato con `ollama serve` se è spento) e di **LM Studio** (caricati con il suo comando `lms`).
+  Mentre il modello si carica parte anche Hindsight, se è installato (`%USERPROFILE%\hindsight\avvia.ps1`, al massimo 130 secondi):
+  la modalità è attiva quando sono pronti tutti e due; se Hindsight non parte, un avviso lo dice e il modello resta attivo.
 - **Modalità gioco**: ferma Hindsight con `%USERPROFILE%\hindsight\ferma.ps1` (i lavori interrotti riprendono da soli al prossimo avvio), scarica i modelli da Studio, Ollama e LM Studio
   (chiede se non è quello della modalità IA), chiude il server di Studio senza finestra (non l'app
   desktop di Studio), ferma Strata se è rimasto acceso (il suo server parte staccato da Studio)
   e riporta la GPU alle frequenze automatiche; alla fine dice quanta VRAM ha liberato.
+- La stella accanto a **Modalità d'uso** mette nella dashboard un riquadro con l'interruttore: acceso è la modalità IA, spento la
+  modalità gioco. Ingrandito, ha anche la scelta del modello.
 - **GPU a frequenze fisse** blocca core e memorie della GPU NVIDIA con `nvidia-smi` (valori impostabili, ad
   esempio 1965 / 9751 MHz): con llama.cpp la scrittura dei token è circa il 30% più veloce. Il blocco viene tolto
   da solo se l'app si chiude o va in crash, e sparisce al riavvio di Windows.
@@ -124,7 +128,7 @@ Il blocco richiede l'amministratore: l'installer registra delle attività pianif
 
 In Regolazioni > Raffreddamento si creano profili di ventole (es. Silenzioso, Gaming): per ogni ventola che LibreHardwareMonitor sa
 comandare (scheda madre e GPU) si sceglie la temperatura che la guida e i punti della curva. I profili si attivano con un
-bottone o dal menu della tray; chiudendo l'app le ventole tornano al BIOS. Va disattivato il controllo ventole di Armoury Crate.
+bottone, dal menu della tray o dal riquadro in dashboard (stella accanto al titolo); chiudendo l'app le ventole tornano al BIOS. Va disattivato il controllo ventole di Armoury Crate.
 
 ### Luci
 
@@ -133,6 +137,8 @@ senza Armoury Crate né Aura Creator. Un **profilo** comprende tastiera, mouse, 
 (`tastiera.json` e `luci.json`) ed è compreso nei backup.
 
 **Spegni tutto** spegne insieme tutte le luci gestite dall'app e, premuto di nuovo, le riaccende com'erano. La stella accanto lo mette nella dashboard.
+Il riquadro grande (e la stessa scheda) ha anche la **luminosità** di tutte le luci, in percentuale di quella scelta per ognuna, e **Escludi tastiera e mouse**,
+che li lascia come sono sia spegnendo sia attenuando. "Ciclo di colori" e "Arcobaleno" delle RAM restano a piena luce: li esegue il loro controller.
 Le luci restano spente anche dopo un riavvio, finché non le riaccendi. I tasti a cui non hai dato un colore restano spenti fino al riavvio della tastiera.
 Finché l'app è aperta rimanda i colori alla tastiera ogni 5 secondi, quindi tornano da soli dopo un riavvio (con "Avvia con il computer"),
 una sospensione o se si scollega la tastiera. I tasti senza un colore scelto non vengono toccati.

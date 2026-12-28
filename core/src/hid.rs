@@ -17,6 +17,17 @@ pub fn scale(c: Rgb, percent: u8) -> Rgb {
     c.map(|v| (u32::from(v) * u32::from(percent.min(100)) / 100) as u8)
 }
 
+/// Percentuale di una luminosita' gia' in percentuale.
+pub fn dim(value: u8, percent: u8) -> u8 {
+    (u16::from(value.min(100)) * u16::from(percent.min(100)) / 100) as u8
+}
+
+/// Come `dim`, per i dispositivi con 5 livelli (0, 25, 50, 75, 100): spento solo se lo era gia'.
+pub fn dim_level(value: u8, percent: u8) -> u8 {
+    let level = |v: u8| (v.min(100) + 12) / 25 * 25;
+    if level(value) == 0 { 0 } else { level(dim(value, percent)).max(25) }
+}
+
 /// Pacchetto con il numero di report indicato, completato con zeri.
 pub fn packet(report: u8, data: &[u8]) -> Packet {
     let mut p = [0u8; 65];

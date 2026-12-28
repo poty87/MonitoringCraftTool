@@ -4,8 +4,9 @@
 //! Non si scrive mai nella loro memoria permanente.
 //! Comandi ricavati dal protocollo documentato dal progetto OpenRGB.
 
+use crate::keyboard::KbConfig;
 use crate::effetti::{app_only, own_colors, periods, still, Effect};
-use crate::hid::{packet, parse_hex, scale, Hid, Model, Packet, Rgb};
+use crate::hid::{dim, dim_level, packet, parse_hex, scale, Hid, Model, Packet, Rgb};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -95,16 +96,72 @@ pub struct LuciConfig {
     pub profili: BTreeMap<String, Scene>,
 }
 
-impl LuciConfig {
-    /// La stessa configurazione a luci spente. Quello che l'app non gestisce resta com'e'.
-    pub fn dark(mut self) -> Self {
-        self.mouse.effetto = "fisso".into();
-        self.mouse.colori = std::array::from_fn(|_| "#000000".into());
-        for ch in self.scheda.canali.values_mut() {
-            *ch = Channel { effetto: "spento".into(), colore: "#000000".into(), ..Default::default() };
+/// Comando unico per tutte le luci. Quello che e' salvato nelle configurazioni non cambia: si applica
+/// a una copia, mandata ai dispositivi. Quello che l'app non gestisce resta com'e'.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct Master {
+    pub spente: bool,
+    /// Percentuale della luminosita' scelta per ogni dispositivo.
+    pub luminosita: u8,
+    /// Tastiera e mouse restano come sono: ne' spenti ne' attenuati.
+    pub escludi: bool,
+}
+
+impl Default for Master {
+    fn default() -> Self {
+        Self { spente: false, luminosita: 100, escludi: false }
+    }
+}
+
+impl Master {
+    /// Legge il file salvato; fino alla 0.18.0 conteneva solo `true` o `false`.
+    pub fn parse(text: &str) -> Self {
+        serde_json::from_str(text).unwrap_or_else(|_| Self { spente: text.trim() == "true", ..Default::default() })
+    }
+
+    pub fn keyboard(&self, c: KbConfig) -> KbConfig {
+        match self {
+            Self { escludi: true, .. } => c,
+            Self { spente: true, .. } => c.dark(),
+            _ => c.dimmed(self.luminosita),
         }
-        self.ram.effetto = "spento".into();
-        self
+    }
+
+    pub fn lights(&self, mut c: LuciConfig) -> LuciConfig {
+        if !self.escludi {
+            self.mouse(&mut c.mouse);
+        }
+        if self.spente {
+            for ch in c.scheda.canali.values_mut() {
+                *ch = Channel { effetto: "spento".into(), colore: "#000000".into(), ..Default::default() };
+            }
+            c.ram.effetto = "spento".into();
+        } else if self.luminosita < 100 {
+            c.scheda.luminosita = dim(c.scheda.luminosita, self.luminosita);
+            c.ram.luminosita = dim(c.ram.luminosita, self.luminosita);
+            // Il controller esegue l'arcobaleno sempre a piena luce: lo calcola l'app.
+            for ch in c.scheda.canali.values_mut().filter(|ch| ch.velocita == 0 && own_colors(&ch.effetto)) {
+                ch.velocita = 3;
+            }
+        }
+        c
+    }
+
+    fn mouse(&self, m: &mut MouseConfig) {
+        if self.spente {
+            m.effetto = "fisso".into();
+            m.colori = std::array::from_fn(|_| "#000000".into());
+        } else if matches!(m.effetto.as_str(), "ciclo" | "onda") {
+            m.luminosita = dim_level(m.luminosita, self.luminosita);
+        } else {
+            // Il mouse ha solo 5 livelli: attenuando i colori la regolazione e' graduale.
+            for h in &mut m.colori {
+                if let Some([r, g, b]) = parse_hex(h).map(|c| scale(c, self.luminosita)) {
+                    *h = format!("#{r:02x}{g:02x}{b:02x}");
+                }
+            }
+        }
     }
 }
 
@@ -633,11 +690,53 @@ mod tests {
     fn dark_turns_off_what_is_managed() {
         let mut c = LuciConfig::default();
         c.scheda.canali.insert("argb1".into(), Channel { effetto: "fuoco".into(), velocita: 3, ..Default::default() });
-        let d = c.clone().dark();
+        let d = Master { spente: true, ..Default::default() }.lights(c.clone());
         assert_eq!(mouse_packets(&d.mouse).iter().map(|p| (p[3], p[7..10].to_vec())).collect::<Vec<_>>(), [0, 1, 2].map(|z| (z, vec![0; 3])));
         assert_eq!(d.scheda.canali.len(), 1);
         assert_eq!((d.scheda.canali["argb1"].effetto.as_str(), d.scheda.canali["argb1"].period()), ("spento", None));
         assert_eq!((d.ram.effetto.as_str(), d.ram.gestita), ("spento", c.ram.gestita));
+    }
+
+    #[test]
+    fn master_dims_and_excludes() {
+        let mut c = LuciConfig::default();
+        c.mouse.colori[0] = "#6432c8".into();
+        c.scheda.canali.insert("argb1".into(), Channel { effetto: "arcobaleno".into(), ..Default::default() });
+        assert_eq!(Master::default().lights(c.clone()), c);
+        let half = Master { luminosita: 50, ..Default::default() };
+        let d = half.lights(c.clone());
+        assert_eq!((d.mouse.colori[0].as_str(), d.mouse.colori[1].as_str()), ("#321964", ""));
+        assert_eq!((d.scheda.luminosita, d.ram.luminosita), (50, 50));
+        assert!(d.scheda.canali["argb1"].period().is_some());
+        for m in [Master { escludi: true, ..half }, Master { escludi: true, spente: true, ..half }] {
+            let d = m.lights(c.clone());
+            assert_eq!(d.mouse, c.mouse);
+            assert_ne!(d.scheda, c.scheda);
+            assert_ne!(d.ram, c.ram);
+        }
+        c.mouse.effetto = "onda".into();
+        assert_eq!(Master { luminosita: 5, ..half }.lights(c).mouse.luminosita, 25);
+    }
+
+    #[test]
+    fn master_and_keyboard() {
+        use crate::keyboard::{KbEffect, KbProfile};
+        let still = KbProfile { nome: "A".into(), ..Default::default() };
+        let moving = KbProfile { nome: "B".into(), effetto: Some(KbEffect::default()), ..Default::default() };
+        let c = KbConfig { gestita: true, attivo: "A".into(), profili: vec![still, moving], ..Default::default() };
+        assert_eq!(Master::default().keyboard(c.clone()), c);
+        let m = Master { luminosita: 5, ..Default::default() };
+        assert_eq!(m.keyboard(c.clone()).profili.iter().map(|p| p.luminosita).collect::<Vec<_>>(), [5, 25]);
+        assert_eq!(Master { spente: true, escludi: true, ..m }.keyboard(c.clone()), c);
+        assert_ne!(Master { spente: true, ..m }.keyboard(c.clone()), c);
+    }
+
+    #[test]
+    fn master_reads_the_old_file() {
+        assert_eq!(Master::parse("true"), Master { spente: true, ..Default::default() });
+        assert_eq!(Master::parse("false"), Master::default());
+        let m = Master { spente: true, luminosita: 40, escludi: true };
+        assert_eq!(Master::parse(&serde_json::to_string(&m).unwrap()), m);
     }
 
     #[test]

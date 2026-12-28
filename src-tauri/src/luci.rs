@@ -1,17 +1,16 @@
 //! Luci di mouse e scheda madre: configurazione su file e comandi per l'interfaccia.
 
-use mct_core::luci::{run, Cmd, LuciConfig, LuciStatus};
+use mct_core::luci::{run, Cmd, LuciConfig, LuciStatus, Master};
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::Emitter;
 
 static WORKER: OnceLock<Mutex<Sender<Cmd>>> = OnceLock::new();
-/// Tutte le luci spente con il pulsante unico. Colori ed effetti salvati non cambiano.
-static OFF: AtomicBool = AtomicBool::new(false);
+/// Comando unico: spegnimento, luminosita', esclusione di tastiera e mouse.
+static MASTER: Mutex<Option<Master>> = Mutex::new(None);
 
 pub fn file() -> PathBuf {
     crate::keyboard::file().with_file_name("luci.json")
@@ -32,19 +31,15 @@ fn off_file() -> PathBuf {
     file().with_file_name("luci-spente.json")
 }
 
-/// Legge la scelta salvata: va chiamata prima di avviare tastiera, luci e RAM.
-pub fn load_off() {
-    let off = std::fs::read_to_string(off_file()).is_ok_and(|t| t.trim() == "true");
-    OFF.store(off, Ordering::Relaxed);
-}
-
-pub fn off() -> bool {
-    OFF.load(Ordering::Relaxed)
+/// La scelta salvata; dal disco si legge solo la prima volta.
+pub fn master() -> Master {
+    let mut m = MASTER.lock().unwrap_or_else(|e| e.into_inner());
+    *m.get_or_insert_with(|| std::fs::read_to_string(off_file()).map(|t| Master::parse(&t)).unwrap_or_default())
 }
 
 /// Quello che i dispositivi devono mostrare.
 pub fn visible(c: LuciConfig) -> LuciConfig {
-    if off() { c.dark() } else { c }
+    master().lights(c)
 }
 
 /// Applica la configurazione senza salvarla.
@@ -56,32 +51,38 @@ pub fn apply(config: LuciConfig) -> Result<(), String> {
 }
 
 #[derive(Serialize, Clone)]
-pub struct OffState {
-    spente: bool,
-    /// L'app gestisce almeno una luce.
+pub struct MasterState {
+    #[serde(flatten)]
+    master: Master,
+    /// Il comando ha effetto su almeno una luce gestita dall'app.
     gestite: bool,
 }
 
 #[tauri::command]
-pub fn luci_off_get() -> OffState {
-    let c = load();
-    let gestite = crate::keyboard::load().gestita || c.mouse.gestito || c.scheda.gestita || c.ram.gestita;
-    OffState { spente: off(), gestite }
+pub fn luci_master_get() -> MasterState {
+    let (c, master) = (load(), master());
+    let desk = c.mouse.gestito || crate::keyboard::load().gestita;
+    MasterState { master, gestite: c.scheda.gestita || c.ram.gestita || (desk && !master.escludi) }
 }
 
-/// Spegne o riaccende insieme tutte le luci gestite dall'app. Vale anche dopo un riavvio.
+/// Spegne, riaccende o attenua insieme le luci gestite dall'app. Vale anche dopo un riavvio.
 #[tauri::command]
-pub fn luci_off_set(spente: bool, app: tauri::AppHandle) -> Result<OffState, String> {
+pub fn luci_master_set(stato: Master, app: tauri::AppHandle) -> Result<MasterState, String> {
+    let new = Master { luminosita: stato.luminosita.clamp(5, 100), ..stato };
     let f = off_file();
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    crate::settings::atomic_write(&f, if spente { "true" } else { "false" })?;
-    OFF.store(spente, Ordering::Relaxed);
+    crate::settings::atomic_write(&f, &serde_json::to_string(&new).map_err(|e| e.to_string())?)?;
+    let old = master();
+    *MASTER.lock().unwrap_or_else(|e| e.into_inner()) = Some(new);
+    // Alla tastiera si manda solo se per lei cambia qualcosa: un effetto ripartirebbe da capo.
+    let c = crate::keyboard::load();
+    let keyboard = if old.keyboard(c.clone()) == new.keyboard(c.clone()) { Ok(()) } else { crate::keyboard::apply(c) };
     // Un gruppo che non risponde non deve fermare gli altri.
-    let (keyboard, others) = (crate::keyboard::apply(crate::keyboard::load()), apply(load()));
-    let state = luci_off_get();
-    let _ = app.emit("luci-spente", &state);
+    let others = apply(load());
+    let state = luci_master_get();
+    let _ = app.emit("luci-comando", &state);
     keyboard.and(others).map(|()| state)
 }
 

@@ -27,9 +27,9 @@ pub fn start() {
     }
 }
 
-/// Quello che la tastiera deve mostrare: niente, se le luci sono spente dal pulsante unico.
+/// Quello che la tastiera deve mostrare, secondo il comando unico delle luci.
 fn visible(c: KbConfig) -> KbConfig {
-    if crate::luci::off() { c.dark() } else { c }
+    crate::luci::master().keyboard(c)
 }
 
 /// Applica la configurazione senza salvarla.
