@@ -379,3 +379,9 @@ input[type=color] { width: 38px; height: 26px; padding: 2px; background: var(--s
 .fan-tile-list span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
 .fan-tile-list small { text-align: right; color: var(--text-secondary); }
 .mode-note.bad { color: var(--critical); }
+.lights-dim { display: flex; align-items: center; gap: 10px; }
+.lights-lum-v { min-width: 38px; text-align: right; }
+.tile.lights.wide .lights-btn { flex: none; padding: 12px; }
+.tile.lights.wide .lights-dim { margin-top: 18px; }
+.tile.lights.wide .lights-lum { flex: 1; min-width: 0; }
+.tile.lights.wide .chk { margin-top: 16px; }

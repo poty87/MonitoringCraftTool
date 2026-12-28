@@ -137,6 +137,8 @@ senza Armoury Crate né Aura Creator. Un **profilo** comprende tastiera, mouse, 
 (`tastiera.json` e `luci.json`) ed è compreso nei backup.
 
 **Spegni tutto** spegne insieme tutte le luci gestite dall'app e, premuto di nuovo, le riaccende com'erano. La stella accanto lo mette nella dashboard.
+Il riquadro grande (e la stessa scheda) ha anche la **luminosità** di tutte le luci, in percentuale di quella scelta per ognuna, e **Escludi tastiera e mouse**,
+che li lascia come sono sia spegnendo sia attenuando. "Ciclo di colori" e "Arcobaleno" delle RAM restano a piena luce: li esegue il loro controller.
 Le luci restano spente anche dopo un riavvio, finché non le riaccendi. I tasti a cui non hai dato un colore restano spenti fino al riavvio della tastiera.
 Finché l'app è aperta rimanda i colori alla tastiera ogni 5 secondi, quindi tornano da soli dopo un riavvio (con "Avvia con il computer"),
 una sospensione o se si scollega la tastiera. I tasti senza un colore scelto non vengono toccati.

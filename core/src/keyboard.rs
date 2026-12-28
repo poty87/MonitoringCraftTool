@@ -9,7 +9,7 @@
 //! I colori immediati si perdono a ogni riavvio, sospensione o scollegamento, e gli altri
 //! programmi possono sovrascriverli: per questo `run` li rimanda ogni pochi secondi.
 
-use crate::hid::{packet, parse_hex, scale, Hid, Model, Packet, Rgb};
+use crate::hid::{dim, dim_level, packet, parse_hex, scale, Hid, Model, Packet, Rgb};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -141,6 +141,15 @@ impl KbConfig {
     pub fn dark(mut self) -> Self {
         for p in &mut self.profili {
             p.effetto = Some(KbEffect { tipo: "spento".into(), ..Default::default() });
+        }
+        self
+    }
+
+    /// Luminosita' ridotta a una percentuale di quella scelta. Gli effetti della tastiera hanno solo
+    /// 5 livelli: si resta almeno al primo, per non spegnerla.
+    pub fn dimmed(mut self, percent: u8) -> Self {
+        for p in &mut self.profili {
+            p.luminosita = if p.effetto.is_some() { dim_level(p.luminosita, percent) } else { dim(p.luminosita, percent) };
         }
         self
     }

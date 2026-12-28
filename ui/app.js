@@ -1080,10 +1080,10 @@ function initPinStar(btn, id) {
 }
 
 /** Riquadro di comando: intestazione comune a modalità d'uso e ventole; `body` è il contenuto. */
-function controlTile(p, i, cls, name, sub, bigHint, body) {
+function controlTile(p, i, cls, name, sub, bigHint, body, always = false) {
   const col = tileColor(p, null);
   return `<div class="tile ${cls}${p.chart ? " wide" : ""}${col ? " tinted" : ""}${colorOpen === i ? " menu-open" : ""}" data-i="${i}" data-id="${p.id}"${col ? ` style="--tint:${col}"` : ""}>
-    <div class="th"><div class="names"><div class="name">${name}</div>${p.chart ? `<div class="hwname">${sub}</div>` : ""}</div>
+    <div class="th"><div class="names"><div class="name">${name}</div>${p.chart || always ? `<div class="hwname">${sub}</div>` : ""}</div>
       <div class="acts"><button class="icon t-color" title="Colore del riquadro"><span class="dot"></span></button><button class="icon t-chart ${p.chart ? "on" : ""}" title="${p.chart ? "Riquadro piccolo" : bigHint}">${p.chart ? "⤡" : "⤢"}</button><button class="icon t-del" title="Togli dalla dashboard">✕</button></div></div>
     ${colorOpen === i ? colorMenu(p) : ""}
     ${body}</div>`;
@@ -2153,7 +2153,7 @@ $("upd-badge").addEventListener("click", () => setTab("settings"));
   });
   api.listen("gpu-profiles", (ev) => { gpCfg = ev.payload; renderGpuProfiles(); });
   api.listen("luci", (ev) => luciLoaded(ev.payload));
-  api.listen("luci-spente", (ev) => lightsLoaded(ev.payload));
+  api.listen("luci-comando", (ev) => lightsLoaded(ev.payload));
   api.listen("keyboard", (ev) => kbLoaded(ev.payload));
   api.listen("fans", (ev) => fansLoaded(ev.payload));
 })();

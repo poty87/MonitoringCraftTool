@@ -203,7 +203,7 @@
   const demoFans = { attivo: "Silenzioso", profili: [{ nome: "Silenzioso", ventole: {} }, { nome: "Gaming", ventole: {} }] };
   let demoKb = { gestita: true, attivo: "Gioco", schema: "", profili: [] };
   let demoLuci = { mouse: { gestito: true, effetto: "fisso", colori: ["#ff0000", "", "#00a0ff"], luminosita: 100, velocita: 50 }, scheda: { gestita: true, luminosita: 100, canali: { scheda: { effetto: "fisso", colore: "#ff5000" }, argb1: { effetto: "arcobaleno", colore: "#ffffff" } }, nomi: { argb1: "Ventole e waterblock" } }, ram: { gestita: false, effetto: "fisso", colori: Array(5).fill("#8000ff"), luminosita: 100, velocita: 3 } };
-  let demoLightsOff = false;
+  let demoLights = { spente: false, luminosita: 100, escludi: false };
   let alarmRules = [];
   const alarmState = new Map();
 
@@ -294,8 +294,8 @@
         }
         case "gpu_profiles_delete": demoGpu.profili = demoGpu.profili.filter((p) => p.nome !== a.nome); return JSON.parse(JSON.stringify(demoGpu));
         case "gpu_profile_apply": demoGpu.attivo = a.nome; return a.nome ? `${a.nome} applicato: 127 punti della curva, limite di potenza 100% (350 W)` : "Curva di fabbrica ripristinata, limite di potenza 100% (350 W)";
-        case "luci_off_get": return { spente: demoLightsOff, gestite: demoKb.gestita || demoLuci.mouse.gestito || demoLuci.scheda.gestita || demoLuci.ram?.gestita };
-        case "luci_off_set": demoLightsOff = a.spente; return this.invoke("luci_off_get");
+        case "luci_master_get": return { ...demoLights, gestite: demoLuci.scheda.gestita || demoLuci.ram.gestita || (!demoLights.escludi && (demoKb.gestita || demoLuci.mouse.gestito)) };
+        case "luci_master_set": demoLights = { ...a.stato }; return this.invoke("luci_master_get");
         case "luci_get": return structuredClone(demoLuci);
         case "luci_save": demoLuci = structuredClone(a.config); return;
         case "ram_activate": await new Promise((r) => setTimeout(r, 300)); return "luci applicate, 5 LED per modulo";

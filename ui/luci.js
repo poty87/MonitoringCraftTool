@@ -334,48 +334,67 @@ async function luciSave() {
 // Nella dashboard e' un riquadro come gli altri, con un nome riservato al posto del sensore.
 const LIGHTS_PIN = "@luci";
 const POWER_SVG = `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 1.8v5.4M4.6 3.9a5.4 5.4 0 1 0 6.8 0"/></svg>`;
-let lights = null, lightsBusy = false, lightsError = "";
+let lights = null, lightsSaving = false, lightsDirty = false, lightsError = "";
 
 const lightsPinned = () => pins.some((p) => p.id === LIGHTS_PIN);
 
+/** Luminosità ed esclusione: nel riquadro grande e in Regolazioni. */
+const lightsControls = () => `<label class="lights-dim"><span>Luminosità</span><input type="range" class="lights-lum" min="5" max="100" step="5"><b class="lights-lum-v"></b></label>
+    <label class="chk" title="Tastiera e mouse restano come sono: non si spengono e non cambiano luminosità"><input type="checkbox" class="lights-escl"> Escludi tastiera e mouse</label>`;
+
 function lightsTile(p, i) {
-  const col = tileColor(p, null);
-  return `<div class="tile lights${col ? " tinted" : ""}${colorOpen === i ? " menu-open" : ""}" data-i="${i}" data-id="${LIGHTS_PIN}"${col ? ` style="--tint:${col}"` : ""}>
-    <div class="th"><div class="names"><div class="name">Luci del PC</div><div class="hwname lights-state"></div></div>
-      <div class="acts"><button class="icon t-color" title="Colore del riquadro"><span class="dot"></span></button><button class="icon t-del" title="Togli dalla dashboard">✕</button></div></div>
-    ${colorOpen === i ? colorMenu(p) : ""}
-    <button class="lights-btn"></button></div>`;
+  return controlTile(p, i, "lights", "Luci del PC", `<span class="lights-state"></span>`, "Riquadro grande, con luminosità ed esclusione di tastiera e mouse",
+    `<button class="lights-btn"></button>${p.chart ? lightsControls() : ""}`, true);
 }
 
 function lightsShow() {
-  const off = !!lights?.spente, none = lights && !lights.gestite;
-  document.querySelectorAll(".lights-btn").forEach((b) => {
+  const off = !!lights?.spente, none = lights && !lights.gestite, all = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
+  all(".lights-btn", (b) => {
     b.innerHTML = `${POWER_SVG}<span>${off ? "Riaccendi" : "Spegni tutto"}</span>`;
-    b.disabled = !lights || lightsBusy || (none && !off);
+    b.disabled = !lights || (none && !off);
     b.classList.toggle("off", off);
   });
-  document.querySelectorAll(".lights-state").forEach((el) => {
-    el.textContent = lightsError || (off ? "Spente" : none ? "Attivale in Regolazioni > Luci" : lights ? "Accese" : "");
+  const on = lights?.luminosita < 100 ? `Accese al ${lights.luminosita}%` : "Accese";
+  all(".lights-state", (el) => {
+    el.textContent = lightsError || (none ? (lights.escludi ? "Nessun'altra luce da comandare" : "Attivale in Regolazioni > Luci") : off ? "Spente" : lights ? on : "");
     el.title = el.textContent;
   });
+  all(".lights-lum", (el) => { el.disabled = !lights; el.value = lights?.luminosita ?? 100; });
+  all(".lights-lum-v", (el) => { el.textContent = lights ? `${lights.luminosita}%` : ""; });
+  all(".lights-escl", (el) => { el.disabled = !lights; el.checked = !!lights?.escludi; });
   const note = $("lights-note"), pin = $("lights-pin");
   if (note) note.hidden = !off;
   if (pin) { pin.textContent = lightsPinned() ? "★" : "☆"; pin.classList.toggle("on", lightsPinned()); }
 }
 
-function lightsLoaded(state) { lights = state; lightsShow(); }
+// Mentre si salva vale quello che ha scelto l'utente: lo stato che arriva puo' essere gia' superato.
+function lightsLoaded(state) { if (!lightsSaving) { lights = state; lightsShow(); } }
 
 async function lightsRefresh() {
   lightsShow();
-  const state = await api.invoke("luci_off_get").catch(() => null);
-  if (state && !lightsBusy) lightsLoaded(state);
+  const state = await api.invoke("luci_master_get").catch(() => null);
+  if (state) lightsLoaded(state);
 }
 
-async function lightsToggle() {
-  if (lightsBusy || !lights) return;
-  lightsBusy = true; lightsError = ""; lightsShow();
-  try { lights = await api.invoke("luci_off_set", { spente: !lights.spente }); }
-  catch (e) { lightsError = String(e); }
-  lightsBusy = false;
+/** Cambia il comando unico. Trascinando il cursore si manda solo l'ultimo valore. */
+async function lightsSet(change) {
+  if (!lights) return;
+  lights = { ...lights, ...change }; lightsError = ""; lightsDirty = true;
   lightsShow();
+  if (lightsSaving) return;
+  lightsSaving = true;
+  let state = null;
+  while (lightsDirty) {
+    lightsDirty = false;
+    const { spente, luminosita, escludi } = lights;
+    try { state = await api.invoke("luci_master_set", { stato: { spente, luminosita, escludi } }); lightsError = ""; }
+    catch (e) { state = null; lightsError = String(e); }
+  }
+  lightsSaving = false;
+  if (state) lightsLoaded(state); else lightsRefresh();
 }
+const lightsToggle = () => lightsSet({ spente: !lights?.spente });
+document.addEventListener("input", (e) => {
+  if (e.target.matches?.(".lights-lum")) lightsSet({ luminosita: +e.target.value });
+  if (e.target.matches?.(".lights-escl")) lightsSet({ escludi: e.target.checked });
+});

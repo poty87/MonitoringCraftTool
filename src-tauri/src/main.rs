@@ -988,7 +988,6 @@ fn main() {
                 show_main(app.handle());
             }
 
-            luci::load_off();
             keyboard::start();
             luci::start();
             ram::start(luci::visible(luci::load()).ram);
@@ -1258,8 +1257,8 @@ fn main() {
             luci::luci_get,
             luci::luci_save,
             luci::luci_status,
-            luci::luci_off_get,
-            luci::luci_off_set,
+            luci::luci_master_get,
+            luci::luci_master_set,
             ram::ram_status,
             ram::ram_activate
         ])
