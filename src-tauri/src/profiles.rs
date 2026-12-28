@@ -1,7 +1,7 @@
 //! Profili d'uso del PC: modalita' gioco e modalita' IA e GPU a frequenze fisse.
 //!
-//! Modalita' IA: accende Unsloth Studio (senza finestra) e Hindsight se sono spenti, poi carica
-//! il modello scelto. Modalita' gioco: ferma Hindsight, scarica il modello, chiude il server di
+//! Modalita' IA: accende Unsloth Studio (senza finestra) se e' spento, poi carica il modello scelto
+//! mentre Hindsight si avvia in parallelo. Modalita' gioco: ferma Hindsight, scarica il modello, chiude il server di
 //! Studio senza finestra e riporta la GPU in automatico.
 //!
 //! Le azioni che richiedono l'amministratore girano in attivita' pianificate registrate
@@ -274,14 +274,15 @@ pub fn refresh_models() -> Result<(ModeConfig, Vec<String>), String> {
             Err(e) => errors.push(format!("LM Studio: {e}")),
         }
     }
-    if !reached {
+    let loaded = loaded_models();
+    // Strata avviato fuori da Studio non ha un elenco di modelli, ma quello caricato conta.
+    if !reached && loaded.is_empty() {
         return Err(if errors.is_empty() {
             "Nessun programma per modelli locali acceso (Unsloth Studio, Ollama, LM Studio): aprine uno e riprova.".into()
         } else {
             errors.join(" ")
         });
     }
-    let loaded = all_loaded().into_iter().map(|(_, id)| id).collect();
     let mut c = modes();
     // Si tengono i modelli dei programmi spenti in questo momento.
     let engines: Vec<String> = list.iter().map(|m| motore(&m.motore).to_string()).collect();
@@ -333,6 +334,11 @@ fn all_loaded() -> Vec<(String, String)> {
         v.push(("strata".to_string(), name));
     }
     v
+}
+
+/// Nomi dei modelli caricati ora, senza aggiornare l'elenco di quelli installati.
+pub fn loaded_models() -> Vec<String> {
+    all_loaded().into_iter().map(|(_, id)| id).collect()
 }
 
 fn unload_engine(engine: &str) -> Result<Vec<String>, String> {
@@ -630,7 +636,6 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
             }
         }
     }
-    ensure_hindsight(&p, &mut avvisi);
     // 2) il modello e' ancora installato?
     p(&format!("Leggo i modelli di {label}..."));
     let models = match engine.as_str() {
@@ -664,13 +669,14 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
     if loaded.iter().any(|(e, i)| *e == engine && (model.matches(i) || *i == model.path)) {
         let same_engine = engine != "studio" || localai::Studio::new().ok().and_then(|s| s.active_engine()).is_none_or(|a| a == studio_engine);
         if same_engine {
-            return Ok((with_notes(format!("{}{con} è già caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true));
+            return Ok((ai_ready(&p, hindsight_in_background(), &format!("{}{con} era già caricato", cfg.ia_label(&model)), avvisi), true));
         }
     }
     if !replace_loaded(ui, &p, &loaded, &model.nome, engine == "studio", &mut avvisi) {
         return Ok((T_AI_ANNULLATA.into(), false));
     }
-    // 4) caricamento
+    // 4) caricamento, con Hindsight che parte nel frattempo
+    let hindsight = hindsight_in_background();
     match engine.as_str() {
         "ollama" => {
             p(&format!("Carico {} in Ollama...", model.nome));
@@ -687,17 +693,33 @@ fn mode_ai(ui: &dyn ModeUi) -> Result<(String, bool), String> {
             }
         }
     }
-    Ok((with_notes(format!("{}{con} caricato: i modelli locali sono pronti.", cfg.ia_label(&model)), &avvisi), true))
+    Ok((ai_ready(&p, hindsight, &format!("{}{con} caricato", cfg.ia_label(&model)), avvisi), true))
 }
 
 const T_AI_ANNULLATA: &str = "Modalità IA annullata: il modello caricato resta quello di prima.";
 
-/// Hindsight (se c'e' su questo PC) lavora insieme al modello: si accende se e' spento.
-fn ensure_hindsight(p: &dyn Fn(&str), avvisi: &mut Vec<String>) {
-    if localai::hindsight_installed() && !localai::hindsight_up() {
-        p("Avvio Hindsight...");
-        if let Err(e) = start_hindsight() {
+type AvvioHindsight = Option<std::thread::JoinHandle<Result<(), String>>>;
+
+/// Hindsight (se c'e' su questo PC) lavora insieme al modello: si accende in parallelo, senza far
+/// aspettare il caricamento.
+fn hindsight_in_background() -> AvvioHindsight {
+    localai::hindsight_installed().then(|| std::thread::spawn(start_hindsight))
+}
+
+/// Il modello e' pronto: la modalita' IA e' attiva quando lo e' anche Hindsight. Se Hindsight non
+/// parte il modello resta attivo e il messaggio lo dice.
+fn ai_ready(p: &dyn Fn(&str), hindsight: AvvioHindsight, modello: &str, mut avvisi: Vec<String>) -> String {
+    let Some(h) = hindsight else {
+        return with_notes(format!("Modalità IA attiva: {modello}."), &avvisi);
+    };
+    if !h.is_finished() {
+        p("Modello pronto, aspetto Hindsight...");
+    }
+    match h.join().unwrap_or_else(|_| Err("Avvio di Hindsight interrotto da un errore".into())) {
+        Ok(()) => with_notes(format!("Modalità IA attiva: {modello}, Hindsight pronto."), &avvisi),
+        Err(e) => {
             avvisi.push(e);
+            with_notes(format!("Il modello è attivo ma Hindsight no: {modello}."), &avvisi)
         }
     }
 }
@@ -736,14 +758,14 @@ fn mode_ai_external(ui: &dyn ModeUi, preset: &IaPreset) -> Result<(String, bool)
     let p = |t: &str| set_phase("ia", ui, t);
     let mut avvisi: Vec<String> = Vec::new();
     let port = localai::strata::external_port(preset.external.as_ref().unwrap_or(&serde_json::Value::Null));
-    ensure_hindsight(&p, &mut avvisi);
     p("Controllo i modelli caricati...");
     if localai::strata::model(port).is_some_and(|m| preset.serves(&m)) {
-        return Ok((with_notes(format!("{} con Strata è già caricato: i modelli locali sono pronti.", preset.nome), &avvisi), true));
+        return Ok((ai_ready(&p, hindsight_in_background(), &format!("{} con Strata era già caricato", preset.nome), avvisi), true));
     }
     if !replace_loaded(ui, &p, &all_loaded(), &preset.nome, true, &mut avvisi) {
         return Ok((T_AI_ANNULLATA.into(), false));
     }
+    let hindsight = hindsight_in_background();
     let log = run_local_llm(&preset.nome, &p)?;
     p("Controllo che Strata risponda...");
     let t = Instant::now();
@@ -762,7 +784,7 @@ fn mode_ai_external(ui: &dyn ModeUi, preset: &IaPreset) -> Result<(String, bool)
         x.servito = served.clone();
         let _ = save_modes(&c);
     }
-    Ok((with_notes(format!("{} caricato con Strata ({served}, porta {port}): i modelli locali sono pronti.", preset.nome), &avvisi), true))
+    Ok((ai_ready(&p, hindsight, &format!("{} caricato con Strata ({served}, porta {port})", preset.nome), avvisi), true))
 }
 
 /// Esegue `python local_llm.py load --profile <nome>` senza finestra e aspetta che finisca; ritorna il
@@ -856,6 +878,11 @@ fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
 
     // 2) Hindsight si ferma prima del modello, solo con il suo script (dietro c'e' un database).
     //    Le estrazioni interrotte riprendono da sole al prossimo avvio.
+    //    Se la modalita' IA lo stava ancora avviando si aspetta che abbia finito.
+    if HINDSIGHT_SCRIPT.try_lock().is_err() {
+        p("Aspetto che finisca l'avvio di Hindsight...");
+    }
+    let script = hindsight_lock();
     if localai::port_open(localai::HINDSIGHT_PORT) || !localai::find_processes(Some("hindsight-api"), &[]).is_empty() {
         let n = localai::hindsight_busy().unwrap_or(0);
         p("Chiudo Hindsight...");
@@ -865,6 +892,7 @@ fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
             Err(e) => avvisi.push(e),
         }
     }
+    drop(script);
 
     // 3) si scaricano i modelli
     if !loaded.is_empty() {
@@ -931,7 +959,7 @@ fn wait_port(port: u16, secs: u64) -> bool {
         if localai::port_open(port) {
             return true;
         }
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(500));
     }
     localai::port_open(port)
 }
@@ -960,26 +988,37 @@ fn start_ai_servers(p: &dyn Fn(&str)) -> Result<(), String> {
     Ok(())
 }
 
+/// Uno script di Hindsight alla volta: avvio e chiusura non si devono sovrapporre.
+static HINDSIGHT_SCRIPT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn hindsight_lock() -> std::sync::MutexGuard<'static, ()> {
+    HINDSIGHT_SCRIPT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Avvia Hindsight con il suo script (%USERPROFILE%\hindsight\avvia.ps1), che esce con 0 quando e'
-/// pronto o gia' acceso e con 1 se non parte entro 1 minuto.
+/// pronto o gia' acceso e con 1 se non parte. Puo' impiegare fino a 2 minuti.
 pub fn start_hindsight() -> Result<(), String> {
-    match run_hindsight_script("avvia.ps1")? {
+    let _script = hindsight_lock();
+    if localai::hindsight_up() {
+        return Ok(());
+    }
+    match run_hindsight_script("avvia.ps1", 130)? {
         0 => Ok(()),
-        1 => Err("Hindsight non è partito entro 1 minuto".into()),
+        1 => Err("Hindsight non è partito".into()),
         c => Err(format!("Hindsight non è partito: avvia.ps1 è uscito con codice {c}")),
     }
 }
 
-/// Ferma Hindsight solo con ferma.ps1: i suoi processi non si terminano mai da qui (c'e' un database).
+/// Ferma Hindsight (con `hindsight_lock` preso) solo con ferma.ps1: i suoi processi non si terminano mai da qui (c'e' un database).
 fn stop_hindsight() -> Result<(), String> {
-    match run_hindsight_script("ferma.ps1")? {
+    match run_hindsight_script("ferma.ps1", 180)? {
         0 => Ok(()),
         c => Err(format!("Hindsight potrebbe essere ancora acceso: ferma.ps1 è uscito con codice {c}")),
     }
 }
 
 /// Esegue uno script di Hindsight senza finestra e ritorna il suo codice di uscita.
-fn run_hindsight_script(name: &str) -> Result<i32, String> {
+fn run_hindsight_script(name: &str, max_secs: u64) -> Result<i32, String> {
     let script = localai::hindsight_dir().join(name);
     if !script.is_file() {
         return Err(format!("Non trovo lo script di Hindsight {}", script.display()));
@@ -995,9 +1034,9 @@ fn run_hindsight_script(name: &str) -> Result<i32, String> {
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
             return Ok(st.code().unwrap_or(-1));
         }
-        // Lo script non si interrompe: potrebbe essere a meta' della chiusura del database.
-        if t.elapsed() > Duration::from_secs(180) {
-            return Err(format!("{name} di Hindsight non ha finito entro 3 minuti"));
+        // Lo script non si interrompe: potrebbe essere a meta' dell'avvio o della chiusura del database.
+        if t.elapsed() > Duration::from_secs(max_secs) {
+            return Err(format!("{name} di Hindsight non ha finito entro {max_secs} secondi"));
         }
         std::thread::sleep(Duration::from_millis(300));
     }

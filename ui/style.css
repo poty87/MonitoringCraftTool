@@ -358,3 +358,24 @@ input[type=color] { width: 38px; height: 26px; padding: 2px; background: var(--s
 .lights-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
 .lights-btn.off { border-color: var(--accent); color: var(--accent); }
 .tile .lights-btn { flex: 1; width: 100%; margin-top: 8px; font-weight: 600; }
+.mode-switch { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 4px 0; background: none; border: 0; font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.mode-switch .knob { flex: none; position: relative; width: 42px; height: 24px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--text-secondary); transition: background .15s; }
+.mode-switch .knob::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--text-secondary); transition: transform .15s; }
+.mode-switch.on .knob { background: var(--accent); border-color: var(--accent); }
+.mode-switch.on .knob::after { transform: translateX(18px); background: #fff; }
+.mode-switch:disabled { cursor: default; opacity: .6; }
+.mode-switch.busy { cursor: progress; }
+.mode-pick { margin-top: 12px; font-size: 12px; color: var(--text-secondary); }
+.mode-pick select { display: block; width: 100%; margin-top: 4px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; color: var(--text-primary); }
+.mode-load { margin-top: 8px; }
+.mode-load[hidden] { display: none; }
+.mode-note { flex: 1; min-height: 0; overflow-y: auto; margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
+.fan-next { flex: 1; width: 100%; margin-top: 8px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fan-next.bad { border-color: var(--critical); }
+.fan-tile-err { flex: none; }
+.fan-tile-err[hidden] { display: none; }
+.fan-tile-list { flex: 1; min-height: 0; overflow-y: auto; margin-top: 10px; font-size: 12px; }
+.fan-tile-list div { display: grid; grid-template-columns: 1fr auto 44px; gap: 8px; padding: 2px 0; }
+.fan-tile-list span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+.fan-tile-list small { text-align: right; color: var(--text-secondary); }
+.mode-note.bad { color: var(--critical); }
