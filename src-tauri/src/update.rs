@@ -64,7 +64,7 @@ pub fn app_version(app: AppHandle) -> String {
 }
 
 /// Messaggio d'errore completo, con tutte le cause (es. "error sending request ... : certificato non valido").
-fn chain(e: &dyn std::error::Error) -> String {
+pub(crate) fn chain(e: &dyn std::error::Error) -> String {
     let mut out = e.to_string();
     let mut src = e.source();
     while let Some(s) = src {

@@ -52,7 +52,7 @@ pub struct ProfileState {
     pub last_when: String,
 }
 
-fn hidden(cmd: &mut Command) -> &mut Command {
+pub(crate) fn hidden(cmd: &mut Command) -> &mut Command {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -561,6 +561,15 @@ pub fn running() -> Option<(String, String)> {
     RUNNING.lock().ok().and_then(|g| g.clone())
 }
 
+/// Esegue `f` solo se non c'e' un cambio di modalita' in corso, e nessuno puo' cominciare finche' non ha finito.
+pub(crate) fn if_idle<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    let g = RUNNING.lock().map_err(|e| e.to_string())?;
+    match g.as_ref() {
+        Some((r, _)) => Err(format!("La modalità {r} è ancora in corso: riprova quando ha finito.")),
+        None => Ok(f()),
+    }
+}
+
 /// Come l'utente vede e risponde durante una modalita': domande si'/no e avanzamento.
 pub trait ModeUi {
     fn ask(&self, title: &str, question: &str) -> bool;
@@ -583,6 +592,9 @@ pub fn apply_mode(mode: &str, ui: &dyn ModeUi) -> Result<String, String> {
         let mut g = RUNNING.lock().map_err(|e| e.to_string())?;
         if let Some((r, _)) = g.as_ref() {
             return Err(format!("La modalita' {r} e' ancora in corso."));
+        }
+        if crate::hindsight::fase().is_some() {
+            return Err("Sto aggiornando Hindsight: cambia modalità quando ha finito.".into());
         }
         *g = Some((mode.to_string(), "Avvio...".into()));
     }
@@ -945,11 +957,11 @@ fn mode_game(ui: &dyn ModeUi) -> Result<(String, bool), String> {
     Ok((with_notes(msg, &avvisi), true))
 }
 
-fn user_home() -> PathBuf {
+pub(crate) fn user_home() -> PathBuf {
     std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default()
 }
 
-fn app_dir() -> PathBuf {
+pub(crate) fn app_dir() -> PathBuf {
     config_file().parent().map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
 }
 
@@ -991,17 +1003,21 @@ fn start_ai_servers(p: &dyn Fn(&str)) -> Result<(), String> {
 /// Uno script di Hindsight alla volta: avvio e chiusura non si devono sovrapporre.
 static HINDSIGHT_SCRIPT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn hindsight_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn hindsight_lock() -> std::sync::MutexGuard<'static, ()> {
     HINDSIGHT_SCRIPT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Avvia Hindsight con il suo script (%USERPROFILE%\hindsight\avvia.ps1), che esce con 0 quando e'
 /// pronto o gia' acceso e con 1 se non parte. Puo' impiegare fino a 2 minuti.
 pub fn start_hindsight() -> Result<(), String> {
+    if crate::hindsight::fase().is_some() {
+        return Err("Sto aggiornando Hindsight: si riaccende da solo quando ha finito".into());
+    }
     let _script = hindsight_lock();
     if localai::hindsight_up() {
         return Ok(());
     }
+    crate::hindsight::recupera()?;
     match run_hindsight_script("avvia.ps1", 130)? {
         0 => Ok(()),
         1 => Err("Hindsight non è partito".into()),
@@ -1010,7 +1026,7 @@ pub fn start_hindsight() -> Result<(), String> {
 }
 
 /// Ferma Hindsight (con `hindsight_lock` preso) solo con ferma.ps1: i suoi processi non si terminano mai da qui (c'e' un database).
-fn stop_hindsight() -> Result<(), String> {
+pub(crate) fn stop_hindsight() -> Result<(), String> {
     match run_hindsight_script("ferma.ps1", 180)? {
         0 => Ok(()),
         c => Err(format!("Hindsight potrebbe essere ancora acceso: ferma.ps1 è uscito con codice {c}")),
@@ -1018,7 +1034,7 @@ fn stop_hindsight() -> Result<(), String> {
 }
 
 /// Esegue uno script di Hindsight senza finestra e ritorna il suo codice di uscita.
-fn run_hindsight_script(name: &str, max_secs: u64) -> Result<i32, String> {
+pub(crate) fn run_hindsight_script(name: &str, max_secs: u64) -> Result<i32, String> {
     let script = localai::hindsight_dir().join(name);
     if !script.is_file() {
         return Err(format!("Non trovo lo script di Hindsight {}", script.display()));
