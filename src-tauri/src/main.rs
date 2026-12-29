@@ -3,6 +3,7 @@
 
 mod alarms;
 mod gpuprof;
+mod hindsight;
 mod keyboard;
 mod lhm;
 mod luci;
@@ -186,6 +187,7 @@ fn open_donation(target: String) -> Result<(), String> {
     let url = match target.as_str() {
         "coffee" => "https://buymeacoffee.com/poty87",
         "paypal" => "https://paypal.me/poty87",
+        "hindsight" => "https://github.com/vectorize-io/hindsight/releases",
         _ => return Err("link sconosciuto".into()),
     };
     #[cfg(target_os = "windows")]
@@ -481,6 +483,42 @@ impl profiles::ModeUi for TauriModeUi {
     fn progress(&self, _text: &str) {
         let _ = self.0.emit("modes", modes_get());
     }
+}
+
+/// Versione di Hindsight installata e aggiornamento in corso.
+#[tauri::command]
+async fn hindsight_state() -> hindsight::Stato {
+    tauri::async_runtime::spawn_blocking(hindsight::stato).await.unwrap_or_default()
+}
+
+/// Chiede a pypi.org se c'e' una versione piu' recente di Hindsight.
+#[tauri::command]
+async fn hindsight_check() -> Result<hindsight::Controllo, String> {
+    tauri::async_runtime::spawn_blocking(hindsight::sistema).await.map_err(|e| e.to_string())??;
+    hindsight::controlla().await
+}
+
+struct HindsightUi(TauriModeUi);
+
+impl profiles::ModeUi for HindsightUi {
+    fn ask(&self, title: &str, question: &str) -> bool {
+        self.0.ask(title, question)
+    }
+    fn progress(&self, text: &str) {
+        let _ = self.0 .0.emit("hindsight-fase", text);
+    }
+}
+
+/// Installa una versione di Hindsight; dura qualche minuto, quindi alla fine c'e' anche una notifica.
+#[tauri::command]
+async fn hindsight_update(version: String, app: tauri::AppHandle) -> Result<String, String> {
+    let ui = HindsightUi(TauriModeUi(app.clone()));
+    let res = tauri::async_runtime::spawn_blocking(move || hindsight::aggiorna(&version, &ui)).await.map_err(|e| e.to_string())?;
+    let _ = app.emit("hindsight-fase", hindsight::fase());
+    use tauri_plugin_notification::NotificationExt;
+    let body = match &res { Ok(m) => m.clone(), Err(e) => e.clone() };
+    let _ = app.notification().builder().title("MonitoringCraftTool").body(body).show();
+    res
 }
 
 /// Applica la modalita' gioco o IA e avvisa interfaccia e tray.
@@ -1217,6 +1255,9 @@ fn main() {
             memchat_forget,
             memchat_search,
             hindsight_start,
+            hindsight_state,
+            hindsight_check,
+            hindsight_update,
             settings_export,
             update::check_update,
             update::install_update,

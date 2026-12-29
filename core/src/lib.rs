@@ -17,6 +17,7 @@ pub mod fans;
 pub mod gpupower;
 pub mod hid;
 pub mod history;
+pub mod hsupdate;
 pub mod keyboard;
 pub mod localai;
 pub mod logger;

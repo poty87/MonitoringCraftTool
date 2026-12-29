@@ -1023,7 +1023,7 @@ function renderSettings() {
 const REG_TABS = [
   { id: "oc", label: "Overclock GPU", sections: ["sec-gp", "sec-vf", "sec-gpu"] },
   { id: "cool", label: "Raffreddamento", sections: ["sec-fans"] },
-  { id: "ia", label: "IA locale", sections: ["sec-modes", "sec-forget"] },
+  { id: "ia", label: "IA locale", sections: ["sec-modes", "sec-hs", "sec-forget"] },
   { id: "kb", label: "Luci", sections: ["sec-lprof", "sec-kb", "sec-mouse", "sec-board", "sec-ram"] },
 ];
 let regTab = localStorage.getItem("mct-reg-tab") || "oc";
@@ -1176,6 +1176,15 @@ function renderProfiles() {
         La modalità gioco chiude Hindsight (i lavori interrotti riprendono da soli al prossimo avvio), scarica i modelli da tutti i programmi (chiede se non è quello della modalità IA),
         chiude il server di Studio senza finestra (non l'app di Studio, se è aperta), ferma Strata se è rimasto acceso e riporta la GPU in automatico.</p>
     </section>
+    <section class="card" id="sec-hs"><div class="card-head"><h2>Aggiornamento di Hindsight</h2></div>
+      <div id="hs-stato"></div>
+      <div class="row-btns" style="margin-top:10px"><button id="hs-check">Controlla se c'è una versione nuova</button>
+        <button class="primary" id="hs-install" hidden></button><button id="hs-novita" hidden>Novità della versione</button></div>
+      <div class="prof-msg" id="hs-msg"></div>
+      <p class="help">Il controllo chiede a pypi.org l'ultima versione pubblicata, solo quando premi il pulsante. L'installazione chiude Hindsight con <code>ferma.ps1</code>
+        (se ha lavori in corso chiede prima), copia il database dei ricordi e il programma, installa la versione nuova e la avvia per provarla. Se non si installa o non parte, rimette tutto com'era.
+        Serve spazio libero per la copia, di solito meno di 2 GB: alla fine resta solo quella del database. Intanto Hermes e Claude non possono leggere né salvare ricordi.</p>
+    </section>
     <section class="card" id="sec-forget"><div class="card-head"><h2>Dimentica chat</h2></div>
       <p class="help">Le chat di Hermes e di Claude salvate in Hindsight, dalla più recente. Scegli quelle da far dimenticare:
         vengono cancellate insieme ai ricordi che Hindsight ne aveva estratto. Clicca una riga per leggerne il testo.</p>
@@ -1306,6 +1315,7 @@ function renderProfiles() {
   initFans();
   initVf();
   initGpuProfiles();
+  initHindsight();
   initForget();
   initKeyboard();
   initLuci();
@@ -1328,6 +1338,53 @@ async function initGpuProfiles() {
   });
   window.gpSay = say;
   initGpEditor();
+}
+
+// ----- aggiornamento di Hindsight
+// Lo stato sta fuori dalla pagina: l'installazione dura qualche minuto e intanto si può cambiare scheda.
+let hs = { installata: "", fase: null, info: null, busy: false, msg: "", cls: "" };
+function renderHindsight() {
+  if (!$("hs-stato")) return;
+  const i = hs.info, off = sysCaps?.hindsight === false, lavora = hs.busy || !!hs.fase;
+  $("hs-stato").innerHTML = `Versione installata: <b>${esc(hs.installata || "non trovata")}</b>` +
+    (i ? ` · ultima pubblicata: <b>${esc(i.ultima)}</b>${i.data ? ` (${esc(i.data.split("-").reverse().join("/"))})` : ""}` : "");
+  $("hs-check").disabled = off || lavora;
+  $("hs-install").hidden = !i?.nuova;
+  $("hs-install").disabled = off || lavora;
+  $("hs-install").textContent = i?.nuova ? `Installa la ${i.ultima}` : "";
+  $("hs-novita").hidden = !i?.nuova;
+  const m = $("hs-msg");
+  m.className = "prof-msg " + (hs.fase ? "" : hs.cls);
+  m.textContent = hs.fase ?? hs.msg;
+}
+async function loadHindsight() {
+  const s = await api.invoke("hindsight_state").catch(() => null);
+  if (s) { hs.installata = s.installata; hs.fase = s.fase; }
+  renderHindsight();
+}
+function initHindsight() {
+  const run = async (testo, f) => {
+    hs.busy = true; hs.msg = testo; hs.cls = ""; renderHindsight();
+    try { hs.msg = await f(); hs.cls = "ok"; } catch (e) { hs.msg = String(e); hs.cls = "bad"; }
+    hs.busy = false; hs.fase = null;
+    await loadHindsight();
+  };
+  $("hs-check").addEventListener("click", () => run("Controllo…", async () => {
+    hs.info = null;
+    hs.info = await api.invoke("hindsight_check");
+    return hs.info.nuova ? `È uscita la ${hs.info.ultima}.` : "Hai già l'ultima versione.";
+  }));
+  $("hs-install").addEventListener("click", () => run("Preparo l'aggiornamento…", async () => {
+    const m = await api.invoke("hindsight_update", { version: hs.info.ultima });
+    const s = await api.invoke("hindsight_state").catch(() => null);
+    if (s?.installata === hs.info.ultima) hs.info = { ...hs.info, nuova: false };
+    return m;
+  }));
+  $("hs-novita").addEventListener("click", () => {
+    if (window.__TAURI__) api.invoke("open_donation", { target: "hindsight" }).catch(() => {});
+    else window.open("https://github.com/vectorize-io/hindsight/releases", "_blank", "noopener");
+  });
+  loadHindsight();
 }
 
 // ----- dimentica chat (Hindsight)
@@ -1890,6 +1947,7 @@ async function applyCaps() {
   const nv = c.nvidia ? "" : "Disponibile solo con schede video <b>NVIDIA</b>.";
   for (const id of ["sec-gpu", "sec-gp", "sec-vf"]) off(id, nv);
   off("sec-forget", c.hindsight ? "" : "Serve <b>Hindsight</b> installato in locale (cartella hindsight nella cartella utente): qui si cancellano le chat che ha salvato.");
+  off("sec-hs", c.hindsight ? "" : "Serve <b>Hindsight</b> installato in locale (cartella hindsight nella cartella utente): da qui si aggiorna alla versione nuova.");
   if (c.nvidia && !c.afterburner) { $("gp-import").disabled = true; $("gp-import").title = "MSI Afterburner non è installato o non ha profili salvati"; }
   if (!modeState?.preset_file) $("ia-import").hidden = true;
   $("sec-nocaps").hidden = true;
@@ -2151,6 +2209,7 @@ $("upd-badge").addEventListener("click", () => setTab("settings"));
     // Finita una modalità avviata dalla tray: si rilegge cosa è caricato.
     if (was && !modeState.running && !modeBusy) refreshIaModels(false);
   });
+  api.listen("hindsight-fase", (ev) => { hs.fase = ev.payload; if (hs.fase) renderHindsight(); else loadHindsight(); });
   api.listen("gpu-profiles", (ev) => { gpCfg = ev.payload; renderGpuProfiles(); });
   api.listen("luci", (ev) => luciLoaded(ev.payload));
   api.listen("luci-comando", (ev) => lightsLoaded(ev.payload));

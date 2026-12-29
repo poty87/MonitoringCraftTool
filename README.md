@@ -115,6 +115,10 @@ La pagina **Regolazioni** ha quattro schede: **Overclock GPU** (profili, curva, 
   (chiede se non è quello della modalità IA), chiude il server di Studio senza finestra (non l'app
   desktop di Studio), ferma Strata se è rimasto acceso (il suo server parte staccato da Studio)
   e riporta la GPU alle frequenze automatiche; alla fine dice quanta VRAM ha liberato.
+- **Aggiornamento di Hindsight**: controlla su pypi.org se è uscita una versione nuova e la installa in `%USERPROFILE%\hindsight\.venv` con `uv`
+  (o con `pip` se `uv` non c'è). Chiude Hindsight con `ferma.ps1`, chiedendo prima se ha lavori in corso, copia database e programma, installa,
+  avvia e controlla che risponda; se qualcosa non va rimette la versione e il database di prima. L'ultima copia del database resta in
+  `%USERPROFILE%\hindsight\copie-aggiornamento`.
 - La stella accanto a **Modalità d'uso** mette nella dashboard un riquadro con l'interruttore: acceso è la modalità IA, spento la
   modalità gioco. Ingrandito, ha anche la scelta del modello.
 - **GPU a frequenze fisse** blocca core e memorie della GPU NVIDIA con `nvidia-smi` (valori impostabili, ad

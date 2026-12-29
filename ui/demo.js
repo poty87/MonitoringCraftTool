@@ -204,6 +204,7 @@
   let demoKb = { gestita: true, attivo: "Gioco", schema: "", profili: [] };
   let demoLuci = { mouse: { gestito: true, effetto: "fisso", colori: ["#ff0000", "", "#00a0ff"], luminosita: 100, velocita: 50 }, scheda: { gestita: true, luminosita: 100, canali: { scheda: { effetto: "fisso", colore: "#ff5000" }, argb1: { effetto: "arcobaleno", colore: "#ffffff" } }, nomi: { argb1: "Ventole e waterblock" } }, ram: { gestita: false, effetto: "fisso", colori: Array(5).fill("#8000ff"), luminosita: 100, velocita: 3 } };
   let demoLights = { spente: false, luminosita: 100, escludi: false };
+  let demoHs = { installata: "1.4.1", fase: null }, demoHsFase = null;
   let alarmRules = [];
   const alarmState = new Map();
 
@@ -234,6 +235,14 @@
         case "backup_now": return;
         case "backup_restore_files": return [];
         case "hindsight_start": return;
+        case "hindsight_state": return { ...demoHs };
+        case "hindsight_check": return { installata: demoHs.installata, ultima: "1.5.0", data: "2026-12-29", nuova: demoHs.installata !== "1.5.0" };
+        case "hindsight_update":
+          for (const f of ["Chiudo Hindsight…", "Copio il database dei ricordi…", "Scarico e installo la 1.5.0…", "Avvio la 1.5.0: al primo avvio può dover convertire il database…"]) {
+            demoHs.fase = f; demoHsFase?.({ payload: f }); await new Promise((r) => setTimeout(r, 700));
+          }
+          demoHs = { installata: "1.5.0", fase: null }; demoHsFase?.({ payload: null });
+          return "Hindsight aggiornato dalla 1.4.1 alla 1.5.0 e riacceso. La copia del database di prima è in C:\\Users\\poty\\hindsight\\copie-aggiornamento\\database-1.4.1.";
         case "memchat_search": return [{ id: "c", testo: "Il piano dei test di PCA va rivisto prima della versione nuova" }];
         case "memchat_forget": return { cancellati: a.ids.length, lavori: 0, errori: [] };
         case "memchat_list": return [
@@ -315,6 +324,7 @@
       }
     },
     async listen(ev, fn) {
+      if (ev === "hindsight-fase") demoHsFase = fn;
       if (ev !== "sample") return;
       tickFn = () => fn({ payload: sample() });
       timer = setInterval(tickFn, interval);
